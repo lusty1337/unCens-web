@@ -1,0 +1,138 @@
+export interface QuotaStatus {
+  daily_used: number;
+  daily_limit: number;
+  total_used: number;
+  total_limit: number;
+  max_concurrent: number;
+}
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  role: "admin" | "user";
+  quota: QuotaStatus;
+}
+
+export interface LoraInfo {
+  id: string;
+  label_ru: string;
+  min_weight: number;
+  max_weight: number;
+  default_weight: number;
+  is_accelerator: boolean;
+  allowed_modes: string[];
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+  short_ru: string;
+  supported_modes: string[];
+  default_steps: number;
+  default_cfg: number;
+  loras: LoraInfo[];
+}
+
+export interface ResolutionOption {
+  width: number;
+  height: number;
+  label: string;
+}
+
+export interface ModelsCatalog {
+  resolutions: ResolutionOption[];
+  models: ModelInfo[];
+}
+
+export interface LoraSelection {
+  id: string;
+  weight: number;
+}
+
+export interface CompiledPlan {
+  model_id: string;
+  mode: string;
+  prompt_en: string;
+  negative_prompt: string;
+  loras: LoraSelection[];
+  width: number;
+  height: number;
+  steps: number;
+  cfg_scale: number;
+  strength: number;
+  seed: number;
+  sampling_method: string;
+  scheduler: string;
+  fast_cache: boolean;
+  summary_ru: string;
+}
+
+export type JobState =
+  | "queued"
+  | "analyzing"
+  | "awaiting_confirm"
+  | "queued_sd"
+  | "swapping_gpu"
+  | "generating"
+  | "ready"
+  | "delivered_wiped"
+  | "cancelled"
+  | "failed";
+
+export interface JobStatusEvent {
+  job_id: string;
+  state: JobState;
+  stage: string;
+  progress_pct: number;
+  queue_position: number;
+  model_id: string;
+  mode: string;
+  elapsed_s: number;
+  warning: string | null;
+  error: string | null;
+  size_bytes: number;
+  plan: CompiledPlan | null;
+}
+
+export interface AdminQueueJob {
+  job_id: string;
+  username: string;
+  model_id: string;
+  mode: string;
+  state: string;
+  stage: string;
+  progress_pct: number;
+  elapsed_s: number;
+}
+
+export interface GpuStatus {
+  total_mib: number;
+  used_mib: number;
+  free_mib: number;
+  temp_c: number | null;
+  engine_state: string;
+  warning: string | null;
+}
+
+export interface InviteItem {
+  code: string;
+  max_uses: number;
+  uses_count: number;
+  default_daily_limit: number;
+  default_total_limit: number;
+  is_revoked: number;
+  created_at: number;
+}
+
+export interface AdminUserItem {
+  id: number;
+  username: string;
+  role: string;
+  is_active: number;
+  daily_limit: number;
+  total_limit: number;
+  max_concurrent: number;
+  daily_used: number;
+  total_used: number;
+  created_at: number;
+}
