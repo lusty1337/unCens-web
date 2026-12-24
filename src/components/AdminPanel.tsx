@@ -162,7 +162,7 @@ export function AdminPanel({ onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
-      <div className="w-full max-w-xl max-h-[90vh] bg-[#0a0a0d] border border-[#24242d] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-xl h-[92dvh] sm:h-auto sm:max-h-[88dvh] bg-[#0a0a0d] border border-[#24242d] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]">
         <header className="shrink-0 px-4 h-13 border-b border-[#1e1e25] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="text-[15px] font-semibold text-white">Админка unCens</span>
@@ -317,7 +317,7 @@ export function AdminPanel({ onClose }: Props) {
                       max={100}
                       value={newMaxUses}
                       onChange={(e) => setNewMaxUses(Number(e.target.value))}
-                      className="w-full h-9 px-2.5 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech"
+                      className="w-full h-10 sm:h-9 px-2.5 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[13px]"
                     />
                   </div>
                   <div>
@@ -327,7 +327,7 @@ export function AdminPanel({ onClose }: Props) {
                       min={-1}
                       value={newDaily}
                       onChange={(e) => setNewDaily(Number(e.target.value))}
-                      className="w-full h-9 px-2.5 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech"
+                      className="w-full h-10 sm:h-9 px-2.5 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[13px]"
                     />
                   </div>
                 </div>
@@ -435,7 +435,7 @@ export function AdminPanel({ onClose }: Props) {
                           onChange={(e) =>
                             setEdits((p) => ({ ...p, [u.id]: { ...ed, daily: e.target.value } }))
                           }
-                          className="w-full h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech"
+                          className="w-full h-10 sm:h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[12px]"
                         />
                       </div>
                       <div>
@@ -450,7 +450,7 @@ export function AdminPanel({ onClose }: Props) {
                           onChange={(e) =>
                             setEdits((p) => ({ ...p, [u.id]: { ...ed, total: e.target.value } }))
                           }
-                          className="w-full h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech"
+                          className="w-full h-10 sm:h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[12px]"
                         />
                       </div>
                       <div>
@@ -466,7 +466,7 @@ export function AdminPanel({ onClose }: Props) {
                           onChange={(e) =>
                             setEdits((p) => ({ ...p, [u.id]: { ...ed, conc: e.target.value } }))
                           }
-                          className="w-full h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech"
+                          className="w-full h-10 sm:h-8 px-2 rounded-lg bg-[#0d0d11] border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[12px]"
                         />
                       </div>
                     </div>

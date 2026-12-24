@@ -19,6 +19,7 @@ export interface LoraInfo {
   min_weight: number;
   max_weight: number;
   default_weight: number;
+  max_weight_on_turbo?: number | null;
   is_accelerator: boolean;
   allowed_modes: string[];
 }
@@ -84,6 +85,11 @@ export interface JobStatusEvent {
   state: JobState;
   stage: string;
   progress_pct: number;
+  step_current?: number;
+  step_total?: number;
+  stage_detail?: string;
+  speed_text?: string;
+  eta_s?: number | null;
   queue_position: number;
   model_id: string;
   mode: string;

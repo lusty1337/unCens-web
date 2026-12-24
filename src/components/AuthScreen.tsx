@@ -43,7 +43,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
   }
 
   return (
-    <div className="min-h-full bg-black text-[#f2f2f3] flex flex-col justify-center px-5 py-10">
+    <div className="min-h-[100dvh] bg-black text-[#f2f2f3] flex flex-col justify-center px-4 sm:px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-[380px] mx-auto">
         <div className="mb-8">
           <h1 className="text-[36px] font-bold tracking-[-0.04em] leading-none text-white">
@@ -99,7 +99,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="придумайте или введите логин"
-                className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
+                className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[16px] sm:text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
               />
             </div>
 
@@ -115,7 +115,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="минимум 6 символов"
-                className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
+                className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[16px] sm:text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
               />
             </div>
 
@@ -133,7 +133,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
                     value={passwordConfirm}
                     onChange={(e) => setPasswordConfirm(e.target.value)}
                     placeholder="повторите пароль"
-                    className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
+                    className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] text-[16px] sm:text-[15px] text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
                   />
                 </div>
 
@@ -148,7 +148,7 @@ export function AuthScreen({ onAuthenticated }: Props) {
                     value={inviteCode}
                     onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                     placeholder="XXXX-XXXX"
-                    className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] font-mono-tech text-[15px] tracking-wider uppercase text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
+                    className="w-full h-11 px-3.5 rounded-xl bg-black border border-[#26262c] font-mono-tech text-[16px] sm:text-[15px] tracking-wider uppercase text-white placeholder:text-[#4c4c55] focus:outline-none focus:border-[#52525e]"
                   />
                 </div>
               </>

@@ -235,25 +235,29 @@ export function MaskEditor({ imageFile, initialMask, onApply, onClose }: Props) 
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col">
-      <header className="shrink-0 h-13 px-4 border-b border-[#1f1f26] flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onClose}
-          className="h-9 px-3 rounded-lg bg-[#141418] text-[#c7c7d1] text-[13px] inline-flex items-center gap-1.5"
-        >
-          <X className="w-4 h-4" />
-          Закрыть
-        </button>
-        <span className="text-[13px] font-medium text-white">Закрась зону правки</span>
-        <button
-          type="button"
-          onClick={handleExportMask}
-          className="h-9 px-3.5 rounded-lg bg-white text-black font-semibold text-[13px] inline-flex items-center gap-1.5"
-        >
-          <Check className="w-4 h-4" />
-          Готово
-        </button>
+    <div className="fixed inset-0 z-50 bg-black flex flex-col h-[100dvh]">
+      <header className="shrink-0 pt-[env(safe-area-inset-top)] border-b border-[#1f1f26]">
+        <div className="h-14 px-3.5 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 px-3 rounded-xl bg-[#141418] text-[#c7c7d1] text-[13px] inline-flex items-center gap-1.5 active:scale-95"
+          >
+            <X className="w-4 h-4" />
+            Закрыть
+          </button>
+          <span className="text-[13px] font-medium text-white">
+            {zoom > 1 ? `Масштаб ${Math.round(zoom * 100)}%` : "Закрась зону правки"}
+          </span>
+          <button
+            type="button"
+            onClick={handleExportMask}
+            className="h-10 px-4 rounded-xl bg-white text-black font-semibold text-[13px] inline-flex items-center gap-1.5 active:scale-95"
+          >
+            <Check className="w-4 h-4" />
+            Готово
+          </button>
+        </div>
       </header>
 
       {hint && (

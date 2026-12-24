@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { ArrowUp, Brush, ImagePlus, Layers, SlidersHorizontal, Upload, X } from "lucide-react";
 import type { LoraSelection, ModelsCatalog } from "../types";
 import { compressImageFile } from "../utils/image";
@@ -11,6 +11,7 @@ export interface ComposerAttachmentState {
 }
 
 interface Props {
+  userRole: "admin" | "user";
   catalog: ModelsCatalog | null;
   disabled: boolean;
   attachments: ComposerAttachmentState;
@@ -33,6 +34,7 @@ const MODEL_PILLS = [
 ];
 
 export function Composer({
+  userRole,
   catalog,
   disabled,
   attachments,
@@ -55,10 +57,45 @@ export function Composer({
   const refsInputRef = useRef<HTMLInputElement>(null);
   const initInputRef = useRef<HTMLInputElement>(null);
   const maskInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const hasRefs = attachments.attachMode === "refs" && attachments.refs.length > 0;
   const hasInit = attachments.attachMode === "init" && attachments.initImage !== null;
+  const currentMode = hasInit
+    ? attachments.maskImage
+      ? "inpaint"
+      : "img2img"
+    : hasRefs
+      ? "ref_edit"
+      : "t2i";
+
   const activeModelMeta = catalog?.models.find((m) => m.id === model) || null;
+  const modeLoras = useMemo(() => {
+    if (!activeModelMeta) return [];
+    return activeModelMeta.loras.filter((l) => l.allowed_modes.includes(currentMode));
+  }, [activeModelMeta, currentMode]);
+
+  const refPreviews = useMemo(() => {
+    if (!hasRefs || typeof URL.createObjectURL !== "function") return [];
+    return attachments.refs.map((file) => URL.createObjectURL(file));
+  }, [attachments.refs, hasRefs]);
+
+  const initPreview = useMemo(() => {
+    if (!hasInit || !attachments.initImage || typeof URL.createObjectURL !== "function") return null;
+    return URL.createObjectURL(attachments.initImage);
+  }, [attachments.initImage, hasInit]);
+
+  useEffect(() => {
+    return () => {
+      refPreviews.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [refPreviews]);
+
+  useEffect(() => {
+    return () => {
+      if (initPreview) URL.revokeObjectURL(initPreview);
+    };
+  }, [initPreview]);
 
   useEffect(() => {
     // при подстановке референса из результата ("Как реф") автоматически уводим несовместимые krea2/flux3 на Авто
@@ -67,6 +104,21 @@ export function Composer({
       setSelectedLoras([]);
     }
   }, [hasRefs, model]);
+
+  useEffect(() => {
+    const allowedIds = new Set(modeLoras.map((l) => l.id));
+    setSelectedLoras((prev) => {
+      const next = prev.filter((item) => allowedIds.has(item.id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [modeLoras]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [prompt]);
 
   async function handleRefsSelected(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files || []);
@@ -137,13 +189,23 @@ export function Composer({
     });
   }
 
+  function updateLoraWeight(id: string, weight: number) {
+    setSelectedLoras((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, weight: Number(weight.toFixed(2)) } : item)),
+    );
+  }
+
+  const hasTurboSelected = selectedLoras.some((s) =>
+    modeLoras.some((m) => m.id === s.id && m.is_accelerator),
+  );
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!prompt.trim() || disabled || compressing) return;
     setLocalError(null);
 
     let overrides: Record<string, unknown> | null = null;
-    if (proOpen) {
+    if (proOpen || (userRole === "admin" && selectedLoras.length > 0)) {
       overrides = {};
       if (selectedRes !== "auto") {
         const [w, h] = selectedRes.split("x").map(Number);
@@ -152,19 +214,19 @@ export function Composer({
           overrides.height = h;
         }
       }
-      if (selectedLoras.length > 0 && model !== "auto") {
+      if (userRole === "admin" && selectedLoras.length > 0 && model !== "auto") {
         overrides.loras = selectedLoras;
       }
-      if (hasInit) {
+      if (hasInit && proOpen) {
         overrides.strength = strength;
       }
-      if (seed.trim()) {
+      if (seed.trim() && proOpen) {
         const parsed = Number(seed.trim());
         if (Number.isInteger(parsed) && parsed >= 0) {
           overrides.seed = parsed;
         }
       }
-      if (fastCache) {
+      if (fastCache && proOpen) {
         overrides.fast_cache = true;
       }
       if (Object.keys(overrides).length === 0) {
@@ -184,7 +246,7 @@ export function Composer({
   }
 
   return (
-    <div className="border-t border-[#1d1d22] bg-[#060608]/95 backdrop-blur-md px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+    <div className="shrink-0 border-t border-[#1d1d22] bg-[#060608]/95 backdrop-blur-md px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <div className="max-w-2xl mx-auto space-y-2">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {MODEL_PILLS.map((m) => {
@@ -200,7 +262,7 @@ export function Composer({
                   setSelectedLoras([]);
                 }}
                 title={blockedByRef ? "Не поддерживает референсы (выбери Авто, Qwen 2.1 или Ideogram)" : undefined}
-                className={`shrink-0 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors ${
+                className={`shrink-0 min-h-[36px] sm:min-h-[32px] px-3 rounded-full text-[13px] sm:text-[12px] font-medium border transition active:scale-[0.97] ${
                   active
                     ? "bg-white text-black border-white"
                     : blockedByRef
@@ -216,21 +278,26 @@ export function Composer({
           <button
             type="button"
             onClick={() => setProOpen((v) => !v)}
-            className={`ml-auto shrink-0 h-8 px-2.5 rounded-full text-[12px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
-              proOpen
+            className={`ml-auto shrink-0 min-h-[36px] sm:min-h-[32px] px-3 rounded-full text-[13px] sm:text-[12px] font-medium border inline-flex items-center gap-1.5 transition active:scale-[0.97] ${
+              proOpen || (userRole === "admin" && selectedLoras.length > 0)
                 ? "bg-[#1f1f26] text-white border-[#4c4c59]"
                 : "bg-[#0e0e11] text-[#8d8d98] border-[#222228] hover:text-white"
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             Профи
+            {userRole === "admin" && selectedLoras.length > 0 && (
+              <span className="font-mono-tech text-[10px] px-1.5 py-0.2 rounded-full bg-white text-black">
+                {selectedLoras.length}
+              </span>
+            )}
           </button>
         </div>
 
         {proOpen && (
-          <div className="bg-[#0c0c0f] border border-[#222228] rounded-xl p-3 space-y-3 text-[12px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-[#d4d4dc] cursor-pointer select-none">
+          <div className="bg-[#0c0c0f] border border-[#222228] rounded-xl p-3 space-y-3 text-[13px] sm:text-[12px] max-h-[46dvh] overflow-y-auto">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <label className="inline-flex items-center gap-2.5 text-[#d4d4dc] cursor-pointer select-none min-h-[32px]">
                 <input
                   type="checkbox"
                   checked={reviewPrompt}
@@ -240,7 +307,7 @@ export function Composer({
                 Проверить промпт Qwen4 перед стартом
               </label>
 
-              <label className="inline-flex items-center gap-2 text-[#9b9ba6] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-2.5 text-[#9b9ba6] cursor-pointer select-none min-h-[32px]">
                 <input
                   type="checkbox"
                   checked={fastCache}
@@ -251,13 +318,13 @@ export function Composer({
               </label>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <div className="text-[#7c7c88] mb-1">Размер</div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Размер</div>
                 <select
                   value={selectedRes}
                   onChange={(e) => setSelectedRes(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-lg bg-black border border-[#282830] text-white text-[12px]"
+                  className="w-full h-11 sm:h-9 px-3 rounded-lg bg-black border border-[#282830] text-white text-[16px] sm:text-[12px]"
                 >
                   <option value="auto">Авто (Qwen4)</option>
                   {(catalog?.resolutions || []).map((r) => (
@@ -269,20 +336,23 @@ export function Composer({
               </div>
 
               <div>
-                <div className="text-[#7c7c88] mb-1">Seed (опц.)</div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Seed (опц.)</div>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min={0}
                   value={seed}
                   onChange={(e) => setSeed(e.target.value)}
                   placeholder="случайный"
-                  className="w-full h-9 px-2.5 rounded-lg bg-black border border-[#282830] text-white font-mono-tech text-[12px]"
+                  className="w-full h-11 sm:h-9 px-3 rounded-lg bg-black border border-[#282830] text-white font-mono-tech text-[16px] sm:text-[12px]"
                 />
               </div>
 
               {hasInit && (
                 <div>
-                  <div className="text-[#7c7c88] mb-1">Сила правки: {strength.toFixed(2)}</div>
+                  <div className="text-[12px] text-[#7c7c88] mb-1">
+                    Сила правки: <span className="font-mono-tech text-white">{strength.toFixed(2)}</span>
+                  </div>
                   <input
                     type="range"
                     min={0.25}
@@ -290,34 +360,107 @@ export function Composer({
                     step={0.05}
                     value={strength}
                     onChange={(e) => setStrength(Number(e.target.value))}
-                    className="w-full accent-white mt-1.5"
+                    className="w-full accent-white h-8"
                   />
                 </div>
               )}
             </div>
 
-            {activeModelMeta && activeModelMeta.loras.length > 0 && (
-              <div>
-                <div className="text-[#7c7c88] mb-1.5">LoRA для {activeModelMeta.label}</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {activeModelMeta.loras.map((l) => {
-                    const checked = selectedLoras.some((s) => s.id === l.id);
-                    return (
-                      <button
-                        key={l.id}
-                        type="button"
-                        onClick={() => toggleLora(l.id, l.default_weight)}
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
-                          checked
-                            ? "bg-white text-black border-white font-medium"
-                            : "bg-black text-[#a1a1ad] border-[#26262e]"
-                        }`}
-                      >
-                        {l.label_ru}
-                      </button>
-                    );
-                  })}
+            {userRole === "admin" && (
+              <div className="pt-2 border-t border-[#1c1c23] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-[#d4d4dc]">
+                    LoRA и веса {activeModelMeta ? `(${activeModelMeta.label})` : ""}
+                  </span>
+                  {selectedLoras.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLoras([])}
+                      className="text-[11px] text-[#8e8e9a] hover:text-white"
+                    >
+                      Сбросить на авто
+                    </button>
+                  )}
                 </div>
+
+                {model === "auto" ? (
+                  <p className="text-[12px] text-[#7c7c88]">
+                    Выбери конкретную модель выше, чтобы вручную включить LoRA и настроить их веса.
+                  </p>
+                ) : modeLoras.length === 0 ? (
+                  <p className="text-[12px] text-[#7c7c88]">
+                    Для {activeModelMeta?.label} в этом режиме LoRA не требуются.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {modeLoras.map((l) => {
+                      const picked = selectedLoras.find((s) => s.id === l.id);
+                      const effectiveMax =
+                        hasTurboSelected && !l.is_accelerator && l.max_weight_on_turbo
+                          ? Math.min(l.max_weight, l.max_weight_on_turbo)
+                          : l.max_weight;
+                      const displayedWeight = picked ? Math.min(picked.weight, effectiveMax) : l.default_weight;
+
+                      return (
+                        <div
+                          key={l.id}
+                          className={`rounded-xl border p-2.5 transition-colors ${
+                            picked
+                              ? "bg-[#131318] border-[#454554]"
+                              : "bg-black border-[#22222a]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleLora(l.id, Math.min(l.default_weight, effectiveMax))}
+                              className="flex-1 text-left min-h-[32px] flex items-center gap-2"
+                            >
+                              <span
+                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 text-[10px] ${
+                                  picked
+                                    ? "bg-white text-black border-white font-bold"
+                                    : "border-[#3c3c48] text-transparent"
+                                }`}
+                              >
+                                ✓
+                              </span>
+                              <span className={picked ? "text-white font-medium" : "text-[#a1a1ad]"}>
+                                {l.label_ru}
+                              </span>
+                            </button>
+                            {picked && (
+                              <span className="font-mono-tech text-[12px] text-white shrink-0 px-1.5 py-0.5 rounded bg-black border border-[#2a2a34]">
+                                {displayedWeight.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+
+                          {picked && (
+                            <div className="mt-2 pt-2 border-t border-[#22222b] flex items-center gap-3">
+                              <span className="font-mono-tech text-[11px] text-[#7c7c88]">
+                                {l.min_weight.toFixed(1)}
+                              </span>
+                              <input
+                                type="range"
+                                aria-label={`Вес LoRA ${l.label_ru}`}
+                                min={l.min_weight}
+                                max={effectiveMax}
+                                step={0.05}
+                                value={displayedWeight}
+                                onChange={(e) => updateLoraWeight(l.id, Number(e.target.value))}
+                                className="flex-1 accent-white h-7"
+                              />
+                              <span className="font-mono-tech text-[11px] text-[#7c7c88]">
+                                {effectiveMax.toFixed(2)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -329,33 +472,46 @@ export function Composer({
               attachments.refs.map((file, idx) => (
                 <div
                   key={`${file.name}-${idx}`}
-                  className="relative shrink-0 h-14 px-2.5 rounded-xl bg-[#121216] border border-[#272730] flex items-center gap-2"
+                  className="relative shrink-0 h-14 pl-1.5 pr-2.5 rounded-xl bg-[#121216] border border-[#272730] flex items-center gap-2"
                 >
-                  <span className="text-[11px] text-[#d4d4dc] max-w-[110px] truncate">
-                    Реф {idx + 1}
-                  </span>
+                  {refPreviews[idx] && (
+                    <img
+                      src={refPreviews[idx]}
+                      alt={`Реф ${idx + 1}`}
+                      className="w-10 h-10 rounded-lg object-cover shrink-0 bg-black"
+                    />
+                  )}
+                  <span className="text-[12px] text-[#d4d4dc] whitespace-nowrap">Реф {idx + 1}</span>
                   <button
                     type="button"
+                    aria-label={`Удалить референс ${idx + 1}`}
                     onClick={() =>
                       onAttachmentsChange({
                         ...attachments,
                         refs: attachments.refs.filter((_, i) => i !== idx),
                       })
                     }
-                    className="w-5 h-5 rounded-full bg-[#24242c] flex items-center justify-center text-[#c7c7d1] hover:text-white"
+                    className="w-6 h-6 rounded-full bg-[#24242c] flex items-center justify-center text-[#c7c7d1] hover:text-white"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
 
             {hasInit && attachments.initImage && (
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="h-10 px-3 rounded-xl bg-[#121216] border border-[#272730] inline-flex items-center gap-2 text-[12px]">
+                <div className="h-12 pl-1.5 pr-2.5 rounded-xl bg-[#121216] border border-[#272730] inline-flex items-center gap-2 text-[12px]">
+                  {initPreview && (
+                    <img
+                      src={initPreview}
+                      alt="Исходное фото"
+                      className="w-9 h-9 rounded-lg object-cover shrink-0 bg-black"
+                    />
+                  )}
                   <span className="text-white">Фото</span>
-                  <span className="text-[#7c7c88] max-w-[100px] truncate">{attachments.initImage.name}</span>
                   <button
                     type="button"
+                    aria-label="Убрать фото"
                     onClick={() =>
                       onAttachmentsChange({
                         attachMode: "refs",
@@ -364,7 +520,7 @@ export function Composer({
                         maskImage: null,
                       })
                     }
-                    className="text-[#8e8e9a] hover:text-white"
+                    className="w-6 h-6 rounded-full bg-[#24242c] flex items-center justify-center text-[#c7c7d1] hover:text-white"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -373,7 +529,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={onOpenMaskEditor}
-                  className={`h-10 px-3 rounded-xl border text-[12px] inline-flex items-center gap-1.5 ${
+                  className={`min-h-[42px] px-3 rounded-xl border text-[12px] inline-flex items-center gap-1.5 active:scale-[0.97] ${
                     attachments.maskImage
                       ? "bg-[#2a0f18] border-[#7a2038] text-[#fda4af]"
                       : "bg-[#141418] border-[#2c2c35] text-white"
@@ -386,7 +542,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => maskInputRef.current?.click()}
-                  className="h-10 px-3 rounded-xl bg-[#111114] border border-[#26262e] text-[#b4b4be] text-[12px] inline-flex items-center gap-1.5 hover:text-white"
+                  className="min-h-[42px] px-3 rounded-xl bg-[#111114] border border-[#26262e] text-[#b4b4be] text-[12px] inline-flex items-center gap-1.5 hover:text-white"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   Файл маски
@@ -396,7 +552,7 @@ export function Composer({
                   <button
                     type="button"
                     onClick={() => onAttachmentsChange({ ...attachments, maskImage: null })}
-                    className="text-[11px] text-[#8e8e9a] hover:text-[#fb7185]"
+                    className="min-h-[36px] px-2 text-[12px] text-[#8e8e9a] hover:text-[#fb7185]"
                   >
                     Сбросить маску
                   </button>
@@ -409,19 +565,20 @@ export function Composer({
         {localError && <div className="text-[12px] text-[#fb7185]">{localError}</div>}
 
         <form onSubmit={handleSubmit} className="flex items-end gap-2">
-          <div className="flex items-center gap-1 shrink-0 pb-1">
+          <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
             <button
               type="button"
               disabled={disabled || compressing || (hasRefs && attachments.refs.length >= 3)}
               onClick={() => refsInputRef.current?.click()}
               title="Прикрепить референсы (до 3)"
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors disabled:opacity-40 ${
+              aria-label="Прикрепить референсы"
+              className={`w-11 h-11 rounded-xl border flex items-center justify-center transition active:scale-95 disabled:opacity-40 ${
                 hasRefs
                   ? "bg-white text-black border-white"
                   : "bg-[#111114] text-[#b4b4be] border-[#232329] hover:text-white"
               }`}
             >
-              <ImagePlus className="w-4 h-4" />
+              <ImagePlus className="w-4.5 h-4.5" />
             </button>
 
             <button
@@ -429,13 +586,14 @@ export function Composer({
               disabled={disabled || compressing}
               onClick={() => initInputRef.current?.click()}
               title="Фото для правки / маски (Inpaint / Img2Img)"
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors disabled:opacity-40 ${
+              aria-label="Фото или маска"
+              className={`w-11 h-11 rounded-xl border flex items-center justify-center transition active:scale-95 disabled:opacity-40 ${
                 hasInit
                   ? "bg-white text-black border-white"
                   : "bg-[#111114] text-[#b4b4be] border-[#232329] hover:text-white"
               }`}
             >
-              <Layers className="w-4 h-4" />
+              <Layers className="w-4.5 h-4.5" />
             </button>
           </div>
 
@@ -463,6 +621,7 @@ export function Composer({
           />
 
           <textarea
+            ref={textareaRef}
             rows={1}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -484,7 +643,7 @@ export function Composer({
                       : "Опиши, как переработать это фото..."
                     : "Опиши картинку на русском или английском..."
             }
-            className="flex-1 min-h-[44px] max-h-32 py-2.5 px-3.5 rounded-xl bg-[#111114] border border-[#25252c] text-[15px] text-white placeholder:text-[#5c5c68] resize-none focus:outline-none focus:border-[#4e4e5c]"
+            className="flex-1 min-h-[44px] max-h-32 py-2.5 px-3.5 rounded-xl bg-[#111114] border border-[#25252c] text-[16px] sm:text-[15px] leading-snug text-white placeholder:text-[#5c5c68] resize-none focus:outline-none focus:border-[#4e4e5c]"
           />
 
           <button

@@ -5,10 +5,13 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     background-color: #000000;
     color: #f2f2f3;
     font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     overscroll-behavior: none;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .font-mono-tech {
@@ -22,4 +25,17 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+@keyframes uncens-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.progress-shimmer {
+  animation: uncens-shimmer 1.8s ease-in-out infinite;
 }

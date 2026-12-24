@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Brush,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -50,6 +51,30 @@ const STAGE_LABELS: Record<string, string> = {
   ready: "Загружаем на устройство...",
 };
 
+const PROGRESS_PHASES = [
+  { id: "analyze", label: "Анализ" },
+  { id: "gpu", label: "GPU" },
+  { id: "render", label: "Генерация" },
+  { id: "download", label: "Загрузка" },
+] as const;
+
+function resolvePhaseIndex(job: JobStatusEvent, downloadPct: number | null): number {
+  if (downloadPct !== null || job.state === "ready") return 3;
+  if (job.state === "generating" || job.stage === "loading_model" || job.stage === "diffusion" || job.stage === "vae_decode") {
+    return 2;
+  }
+  if (job.state === "swapping_gpu" || job.state === "queued_sd") return 1;
+  return 0;
+}
+
+function formatSeconds(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}с`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}м ${rem}с`;
+}
+
 interface CompletedResult {
   objectUrl: string;
   blob: Blob;
@@ -62,6 +87,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
   const [catalog, setCatalog] = useState<ModelsCatalog | null>(null);
   const [quota, setQuota] = useState(user.quota);
   const [activeJob, setActiveJob] = useState<JobStatusEvent | null>(null);
+  const [liveElapsed, setLiveElapsed] = useState(0);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
   const [result, setResult] = useState<CompletedResult | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -89,40 +115,46 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
     });
   }, []);
 
-  const handleReadyDownload = useCallback(
-    async (ev: JobStatusEvent) => {
-      if (downloadingJobRef.current === ev.job_id) return;
-      downloadingJobRef.current = ev.job_id;
-      setDownloadFailedJob(null);
-      setDownloadPct(1);
-      try {
-        const blob = await downloadJobResultWithProgress(ev.job_id, ev.size_bytes, setDownloadPct);
-        // закрываем SSE до перерисовки, чтобы терминальный delivered_wiped не мешал результату
-        streamAbortRef.current?.abort();
-        const objectUrl = URL.createObjectURL(blob);
-        setResult((prev) => {
-          if (prev) URL.revokeObjectURL(prev.objectUrl);
-          return {
-            objectUrl,
-            blob,
-            plan: ev.plan,
-            elapsed_s: ev.elapsed_s,
-            warning: ev.warning,
-          };
-        });
-        setActiveJob(null);
-      } catch (err) {
-        setDownloadFailedJob(ev);
-        setErrorBanner(
-          err instanceof Error ? err.message : "Не удалось скачать картинку, попробуйте ещё раз",
-        );
-      } finally {
-        setDownloadPct(null);
-        downloadingJobRef.current = null;
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    if (!activeJob || activeJob.state === "awaiting_confirm") return;
+    setLiveElapsed(activeJob.elapsed_s);
+    const id = setInterval(() => {
+      setLiveElapsed((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [activeJob?.job_id, activeJob?.elapsed_s, activeJob?.state]);
+
+  const handleReadyDownload = useCallback(async (ev: JobStatusEvent) => {
+    if (downloadingJobRef.current === ev.job_id) return;
+    downloadingJobRef.current = ev.job_id;
+    setDownloadFailedJob(null);
+    setDownloadPct(1);
+    try {
+      const blob = await downloadJobResultWithProgress(ev.job_id, ev.size_bytes, setDownloadPct);
+      // закрываем SSE до перерисовки, чтобы терминальный delivered_wiped не мешал результату
+      streamAbortRef.current?.abort();
+      const objectUrl = URL.createObjectURL(blob);
+      setResult((prev) => {
+        if (prev) URL.revokeObjectURL(prev.objectUrl);
+        return {
+          objectUrl,
+          blob,
+          plan: ev.plan,
+          elapsed_s: ev.elapsed_s,
+          warning: ev.warning,
+        };
+      });
+      setActiveJob(null);
+    } catch (err) {
+      setDownloadFailedJob(ev);
+      setErrorBanner(
+        err instanceof Error ? err.message : "Не удалось скачать картинку, попробуйте ещё раз",
+      );
+    } finally {
+      setDownloadPct(null);
+      downloadingJobRef.current = null;
+    }
+  }, []);
 
   const syncActiveJobRef = useRef<() => Promise<void>>(async () => {});
 
@@ -321,49 +353,58 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
       : `${Math.max(0, quota.daily_limit - quota.daily_used)} / ${quota.daily_limit}`;
 
   const isBusy = activeJob !== null || downloadPct !== null;
+  const activePhaseIdx = activeJob ? resolvePhaseIndex(activeJob, downloadPct) : 0;
+  const displayPct = downloadPct ?? activeJob?.progress_pct ?? 0;
+  const displayHeadline =
+    downloadPct !== null
+      ? `Загрузка на устройство (${downloadPct}%)`
+      : activeJob?.stage_detail || (activeJob ? STAGE_LABELS[activeJob.stage] : "") || "Обработка...";
 
   return (
-    <div className="h-full flex flex-col bg-black text-[#f2f2f3]">
-      <header className="shrink-0 h-13 px-4 border-b border-[#1b1b20] bg-black/90 backdrop-blur flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-[18px] font-bold tracking-[-0.03em] text-white">unCens</span>
-          <span className="font-mono-tech text-[11px] px-2 py-0.5 rounded-full bg-[#121216] border border-[#24242b] text-[#a1a1ad]">
-            {quotaLabel}
-          </span>
-        </div>
+    <div className="h-[100dvh] flex flex-col bg-black text-[#f2f2f3] overflow-hidden">
+      <header className="shrink-0 pt-[env(safe-area-inset-top)] border-b border-[#1b1b20] bg-black/90 backdrop-blur">
+        <div className="h-14 px-3.5 sm:px-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[18px] font-bold tracking-[-0.03em] text-white">unCens</span>
+            <span className="font-mono-tech text-[11px] px-2 py-0.5 rounded-full bg-[#121216] border border-[#24242b] text-[#a1a1ad] truncate">
+              {quotaLabel}
+            </span>
+          </div>
 
-        <div className="flex items-center gap-1.5">
-          {user.role === "admin" && renderAdminPanel && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {user.role === "admin" && renderAdminPanel && (
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                className="h-9 px-3 rounded-xl bg-[#141418] border border-[#272730] text-[12px] text-[#e4e4ea] inline-flex items-center gap-1.5 hover:border-[#42424e] active:scale-[0.97]"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Админка
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setAdminOpen(true)}
-              className="h-8 px-2.5 rounded-lg bg-[#141418] border border-[#272730] text-[12px] text-[#e4e4ea] inline-flex items-center gap-1.5 hover:border-[#42424e]"
+              onClick={async () => {
+                clearPreviousResult();
+                await logout();
+                onUserChange(null);
+              }}
+              title="Выйти"
+              aria-label="Выйти"
+              className="w-9 h-9 rounded-xl bg-[#101014] border border-[#222229] flex items-center justify-center text-[#8e8e98] hover:text-white active:scale-95"
             >
-              <Shield className="w-3.5 h-3.5" />
-              Админка
+              <LogOut className="w-4 h-4" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={async () => {
-              clearPreviousResult();
-              await logout();
-              onUserChange(null);
-            }}
-            title="Выйти"
-            className="w-8 h-8 rounded-lg bg-[#101014] border border-[#222229] flex items-center justify-center text-[#8e8e98] hover:text-white"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto px-4 py-5">
-        <div className="max-w-2xl mx-auto h-full flex flex-col justify-center gap-4">
+      <main className="flex-1 overflow-y-auto px-3.5 sm:px-4 py-4">
+        <div className="max-w-2xl mx-auto min-h-full flex flex-col justify-center gap-4">
           {errorBanner && (
             <div className="flex items-start justify-between gap-3 bg-[#240b12] border border-[#5c1628] text-[#fda4af] text-[13px] rounded-xl px-3.5 py-2.5">
               <span>{errorBanner}</span>
-              <button type="button" onClick={() => setErrorBanner(null)} className="shrink-0">
+              <button type="button" onClick={() => setErrorBanner(null)} className="shrink-0 p-0.5">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -371,7 +412,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
 
           {activeJob?.state === "awaiting_confirm" && activeJob.plan && (
             <div className="bg-[#0b0b0e] border border-[#272730] rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="text-[14px] font-semibold text-white">
                   Промпт от Qwen4 ({activeJob.plan.model_id}, {activeJob.plan.width}×{activeJob.plan.height})
                 </div>
@@ -380,25 +421,31 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                 </span>
               </div>
 
+              {activeJob.plan.loras.length > 0 && (
+                <div className="text-[11px] font-mono-tech text-[#9b9ba6]">
+                  LoRA: {activeJob.plan.loras.map((l) => `${l.id}:${l.weight}`).join(", ")}
+                </div>
+              )}
+
               <textarea
                 rows={4}
                 value={draftPrompt}
                 onChange={(e) => setDraftPrompt(e.target.value)}
-                className="w-full p-3 rounded-xl bg-black border border-[#2c2c35] text-[13px] font-mono-tech text-[#ececf1] focus:outline-none focus:border-[#555564]"
+                className="w-full p-3 rounded-xl bg-black border border-[#2c2c35] text-[16px] sm:text-[13px] font-mono-tech text-[#ececf1] focus:outline-none focus:border-[#555564]"
               />
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleConfirmDraft}
-                  className="flex-1 h-10 rounded-xl bg-white text-black font-semibold text-[13px] hover:bg-[#e4e4e7]"
+                  className="flex-1 h-11 rounded-xl bg-white text-black font-semibold text-[14px] hover:bg-[#e4e4e7] active:scale-[0.99]"
                 >
                   Запустить генерацию
                 </button>
                 <button
                   type="button"
                   onClick={handleCancelJob}
-                  className="h-10 px-4 rounded-xl bg-[#15151a] border border-[#2a2a33] text-[#c7c7d1] text-[13px]"
+                  className="h-11 px-4 rounded-xl bg-[#15151a] border border-[#2a2a33] text-[#c7c7d1] text-[13px]"
                 >
                   Отмена
                 </button>
@@ -407,39 +454,73 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
           )}
 
           {activeJob && activeJob.state !== "awaiting_confirm" && (
-            <div className="bg-[#0b0b0e] border border-[#23232b] rounded-2xl p-5 space-y-4">
+            <div className="bg-[#0b0b0e] border border-[#23232b] rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-4 gap-1.5">
+                {PROGRESS_PHASES.map((phase, idx) => {
+                  const done = idx < activePhaseIdx;
+                  const current = idx === activePhaseIdx;
+                  return (
+                    <div
+                      key={phase.id}
+                      className={`rounded-xl px-2 py-2 border text-center transition-colors ${
+                        current
+                          ? "bg-[#16161d] border-[#454556] text-white"
+                          : done
+                            ? "bg-[#0f1712] border-[#21412d] text-[#86efac]"
+                            : "bg-black border-[#1c1c22] text-[#5c5c68]"
+                      }`}
+                    >
+                      <div className="text-[11px] font-medium flex items-center justify-center gap-1">
+                        {done && <Check className="w-3 h-3 shrink-0" />}
+                        {current && <span className="w-1.5 h-1.5 rounded-full bg-[#f43f5e] animate-pulse shrink-0" />}
+                        <span className="truncate">{phase.label}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#f43f5e] animate-pulse shrink-0" />
-                  <span className="text-[14px] font-medium text-white truncate">
-                    {downloadPct !== null
-                      ? `Загрузка на устройство (${downloadPct}%)`
-                      : STAGE_LABELS[activeJob.stage] || "Обработка..."}
-                  </span>
+                <div className="min-w-0">
+                  <div className="text-[15px] sm:text-[14px] font-medium text-white leading-snug">
+                    {displayHeadline}
+                  </div>
+                  {(activeJob.speed_text || (activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0)) && (
+                    <div className="mt-1 font-mono-tech text-[12px] text-[#9b9ba6] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      {activeJob.speed_text && <span>{activeJob.speed_text}</span>}
+                      {activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0 && (
+                        <span>осталось ~{formatSeconds(activeJob.eta_s)}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <span className="font-mono-tech text-[12px] text-[#9b9ba6] shrink-0">
-                  {downloadPct !== null ? `${downloadPct}%` : `${activeJob.progress_pct}%`}
+                <span className="font-mono-tech text-[15px] font-semibold text-white shrink-0">
+                  {displayPct}%
                 </span>
               </div>
 
-              <div className="h-1.5 rounded-full bg-[#1a1a20] overflow-hidden">
+              <div className="relative h-2 rounded-full bg-[#1a1a20] overflow-hidden">
                 <div
-                  className="h-full bg-white transition-all duration-300"
-                  style={{ width: `${Math.max(4, downloadPct ?? activeJob.progress_pct)}%` }}
-                />
+                  className="h-full bg-white transition-all duration-300 relative overflow-hidden"
+                  style={{ width: `${Math.max(4, displayPct)}%` }}
+                >
+                  <div className="progress-shimmer absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-black/25 to-transparent" />
+                </div>
               </div>
 
-              <div className="flex items-center justify-between text-[12px] text-[#7c7c88]">
+              <div className="flex items-center justify-between gap-2 text-[12px] text-[#7c7c88] flex-wrap">
                 <span className="font-mono-tech">
-                  {activeJob.model_id} · {activeJob.elapsed_s}с
-                  {activeJob.queue_position > 0 ? ` · позиция #${activeJob.queue_position}` : ""}
+                  {activeJob.model_id}
+                  {activeJob.plan ? ` · ${activeJob.plan.width}×${activeJob.plan.height}` : ""} ·{" "}
+                  {formatSeconds(liveElapsed)}
+                  {activeJob.queue_position > 0 ? ` · очередь #${activeJob.queue_position}` : ""}
                 </span>
                 <div className="flex items-center gap-3">
                   {downloadFailedJob && (
                     <button
                       type="button"
                       onClick={() => void handleReadyDownload(downloadFailedJob)}
-                      className="text-white hover:underline font-medium"
+                      className="text-white hover:underline font-medium min-h-[32px]"
                     >
                       Повторить загрузку
                     </button>
@@ -447,7 +528,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                   <button
                     type="button"
                     onClick={handleCancelJob}
-                    className="text-[#fb7185] hover:text-white font-medium"
+                    className="text-[#fb7185] hover:text-white font-medium min-h-[32px]"
                   >
                     Отменить
                   </button>
@@ -463,23 +544,23 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                   src={result.objectUrl}
                   alt="Результат генерации"
                   onClick={() => setZoomOpen(true)}
-                  className="w-full max-h-[62vh] object-contain mx-auto cursor-zoom-in"
+                  className="w-full max-h-[58dvh] object-contain mx-auto cursor-zoom-in"
                 />
                 <button
                   type="button"
                   onClick={() => setZoomOpen(true)}
                   aria-label="Увеличить"
-                  className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/70 border border-white/15 flex items-center justify-center text-white"
+                  className="absolute top-3 right-3 w-10 h-10 rounded-full bg-black/75 border border-white/15 flex items-center justify-center text-white"
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleDownloadToDevice}
-                  className="flex-1 min-w-[140px] h-11 rounded-xl bg-white text-black font-semibold text-[14px] inline-flex items-center justify-center gap-2 hover:bg-[#e4e4e7]"
+                  className="col-span-2 sm:flex-1 sm:min-w-[160px] h-12 sm:h-11 rounded-xl bg-white text-black font-semibold text-[14px] inline-flex items-center justify-center gap-2 hover:bg-[#e4e4e7] active:scale-[0.99]"
                 >
                   <Download className="w-4 h-4" />
                   Скачать PNG
@@ -487,7 +568,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                 <button
                   type="button"
                   onClick={reuseResultAsRef}
-                  className="h-11 px-3.5 rounded-xl bg-[#121216] border border-[#272730] text-[13px] text-[#d4d4dc] inline-flex items-center gap-1.5 hover:text-white"
+                  className="h-11 px-3.5 rounded-xl bg-[#121216] border border-[#272730] text-[13px] text-[#d4d4dc] inline-flex items-center justify-center gap-1.5 hover:text-white active:scale-[0.98]"
                 >
                   <ImagePlus className="w-4 h-4" />
                   Как реф
@@ -495,21 +576,21 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                 <button
                   type="button"
                   onClick={reuseResultForMask}
-                  className="h-11 px-3.5 rounded-xl bg-[#121216] border border-[#272730] text-[13px] text-[#d4d4dc] inline-flex items-center gap-1.5 hover:text-white"
+                  className="h-11 px-3.5 rounded-xl bg-[#121216] border border-[#272730] text-[13px] text-[#d4d4dc] inline-flex items-center justify-center gap-1.5 hover:text-white active:scale-[0.98]"
                 >
                   <Brush className="w-4 h-4" />
                   Маска
                 </button>
               </div>
 
-              <div className="flex items-center justify-between text-[12px] text-[#7c7c88] px-1">
+              <div className="flex items-center justify-between gap-2 text-[12px] text-[#7c7c88] px-1 flex-wrap">
                 <span className="inline-flex items-center gap-1.5 text-[#86efac]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Копия на сервере удалена
                 </span>
                 <span className="font-mono-tech">
                   {result.plan ? `${result.plan.model_id} · ${result.plan.width}×${result.plan.height}` : ""} ·{" "}
-                  {result.elapsed_s}с
+                  {formatSeconds(result.elapsed_s)}
                 </span>
               </div>
 
@@ -524,17 +605,17 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                   <button
                     type="button"
                     onClick={() => setPromptOpen((v) => !v)}
-                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-[12px] text-[#a1a1ad] hover:text-white"
+                    className="w-full min-h-[42px] px-3.5 py-2.5 flex items-center justify-between text-[12px] text-[#a1a1ad] hover:text-white"
                   >
                     <span>Промпт Qwen4 и параметры</span>
                     {promptOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
                   {promptOpen && (
                     <div className="px-3.5 pb-3 pt-1 border-t border-[#1b1b21] space-y-2 text-[12px]">
-                      <p className="font-mono-tech text-[#d4d4dc] leading-relaxed select-all">
+                      <p className="font-mono-tech text-[#d4d4dc] leading-relaxed select-all break-words">
                         {result.plan.prompt_en}
                       </p>
-                      <div className="text-[#7c7c88] font-mono-tech">
+                      <div className="text-[#7c7c88] font-mono-tech break-words">
                         steps={result.plan.steps} · cfg={result.plan.cfg_scale} · seed={result.plan.seed}
                         {result.plan.loras.length > 0
                           ? ` · lora=${result.plan.loras.map((l) => `${l.id}:${l.weight}`).join(", ")}`
@@ -548,7 +629,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
           )}
 
           {!activeJob && !result && (
-            <div className="text-center max-w-md mx-auto py-8 space-y-3">
+            <div className="text-center max-w-md mx-auto py-6 sm:py-8 space-y-3 px-2">
               <div className="w-11 h-11 rounded-2xl bg-[#111115] border border-[#25252d] mx-auto flex items-center justify-center text-[#d4d4dc]">
                 <Sparkles className="w-5 h-5" />
               </div>
@@ -565,6 +646,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
       </main>
 
       <Composer
+        userRole={user.role}
         catalog={catalog}
         disabled={isBusy}
         attachments={attachments}
@@ -576,13 +658,14 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
       {zoomOpen && result && (
         <div
           onClick={() => setZoomOpen(false)}
-          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-3"
         >
           <img src={result.objectUrl} alt="Полный размер" className="max-w-full max-h-full object-contain" />
           <button
             type="button"
             onClick={() => setZoomOpen(false)}
-            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-[#18181d] text-white flex items-center justify-center"
+            aria-label="Закрыть просмотр"
+            className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 w-11 h-11 rounded-full bg-[#18181d] text-white flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
