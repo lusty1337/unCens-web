@@ -2,9 +2,21 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+const buildStamp = Date.now().toString(36);
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "bust-config-js-cache",
+      transformIndexHtml(html) {
+        // на мобильном safari и chrome старый config.js залипает в кэше без смены query-версии
+        return html.replace("./config.js?v=1", `./config.js?v=${buildStamp}`);
+      },
+    },
+  ],
   build: {
     rollupOptions: {
       output: {

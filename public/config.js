@@ -1,9 +1,9 @@
-// локально apiBase можно оставить пустым - подхватится текущий хост на localPort.
-// для github pages заполни gistId, gistUser и gistFile, чтобы фронт сам находил свежий адрес туннеля
+// локально можно добавить ?local=1 в адрес, чтобы идти напрямую на localPort в обход Gist.
+// для github pages gistId, gistUser и gistFile подтягивают свежий адрес туннеля с домашнего ПК
 window.UNCENS_CONFIG = {
   apiBase: "",
   localPort: 8000,
-  gistId: "",
-  gistUser: "",
+  gistId: "a303c54a22867705865672de419f1afa",
+  gistUser: "lusty1337",
   gistFile: "uncens.json",
 };

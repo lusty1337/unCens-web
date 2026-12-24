@@ -80,7 +80,7 @@ async function fetchUrlFromGist(cfg: RuntimeConfig): Promise<string | null> {
       const data = await r.json();
       const content = data?.files?.[file]?.content;
       if (typeof content === "string") {
-        const parsed = JSON.parse(content);
+        const parsed = JSON.parse(content.replace(/^\uFEFF/, ""));
         if (typeof parsed?.api === "string" && parsed.api.startsWith("http")) {
           return parsed.api.replace(/\/+$/, "");
         }
@@ -108,12 +108,20 @@ async function fetchUrlFromGist(cfg: RuntimeConfig): Promise<string | null> {
   return null;
 }
 
+function isLocalOverrideRequested(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get("local") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveApiBase(forceRefresh = false): Promise<string> {
   if (!forceRefresh && cachedBaseUrl) {
     return cachedBaseUrl;
   }
   const cfg = getRuntimeConfig();
-  if (cfg.gistId && !cfg.apiBase) {
+  if (cfg.gistId && !cfg.apiBase && !isLocalOverrideRequested()) {
     const fromGist = await fetchUrlFromGist(cfg);
     if (fromGist) {
       cachedBaseUrl = fromGist;
@@ -132,13 +140,27 @@ export class ApiError extends Error {
   }
 }
 
+function isRetryableTunnelResponse(resp: Response): boolean {
+  if (!RETRYABLE_TUNNEL_STATUSES.has(resp.status)) {
+    return false;
+  }
+  // обычный json 404 от fastapi не означает смерть туннеля - не жжём лимит 60 req/h у github gist
+  if (resp.status === 404) {
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("application/json")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function apiFetch(
   path: string,
   init: RequestInit = {},
   { skipAuth = false, allowGistRetry = true }: { skipAuth?: boolean; allowGistRetry?: boolean } = {},
 ): Promise<Response> {
   const cfg = getRuntimeConfig();
-  const hasGist = Boolean(cfg.gistId && !cfg.apiBase);
+  const hasGist = Boolean(cfg.gistId && !cfg.apiBase && !isLocalOverrideRequested());
   const attempts = allowGistRetry && hasGist ? 3 : 1;
 
   let lastErr: unknown = null;
@@ -157,7 +179,7 @@ export async function apiFetch(
 
     try {
       const resp = await fetch(`${base}${path}`, { ...init, headers });
-      if (hasGist && i + 1 < attempts && RETRYABLE_TUNNEL_STATUSES.has(resp.status)) {
+      if (hasGist && i + 1 < attempts && isRetryableTunnelResponse(resp)) {
         cachedBaseUrl = null;
         await new Promise((r) => setTimeout(r, 400 * (i + 1)));
         continue;

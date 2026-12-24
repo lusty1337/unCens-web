@@ -64,6 +64,72 @@ describe("api client", () => {
     expect(fetchMock.mock.calls[3][0]).toBe("https://fresh.trycloudflare.com/health");
   });
 
+  it("does not re-query Gist on legitimate application/json 404 from FastAPI", async () => {
+    (window as unknown as { UNCENS_CONFIG?: Record<string, unknown> }).UNCENS_CONFIG = {
+      apiBase: "",
+      localPort: 8000,
+      gistId: "gist123",
+      gistUser: "lusty1337",
+      gistFile: "uncens.json",
+    };
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: { "uncens.json": { content: JSON.stringify({ api: "https://live.trycloudflare.com" }) } },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Задача не найдена" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+    const resp = await apiFetch("/api/jobs/missing/result", { method: "GET" });
+    expect(resp.status).toBe(404);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries Gist on non-JSON 404 from dead tunnel", async () => {
+    (window as unknown as { UNCENS_CONFIG?: Record<string, unknown> }).UNCENS_CONFIG = {
+      apiBase: "",
+      localPort: 8000,
+      gistId: "gist123",
+      gistUser: "lusty1337",
+      gistFile: "uncens.json",
+    };
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: { "uncens.json": { content: JSON.stringify({ api: "https://dead.trycloudflare.com" }) } },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response("<html>404 Not Found</html>", { status: 404, headers: { "Content-Type": "text/html" } }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: { "uncens.json": { content: JSON.stringify({ api: "https://fresh.trycloudflare.com" }) } },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const resp = await apiFetch("/health", { method: "GET" });
+    expect(resp.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it("sends ACK only after downloaded PNG blob matches expected byte size and magic header", async () => {
     const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const fetchMock = vi.fn()
