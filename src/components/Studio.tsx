@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ImagePlus,
   LogOut,
@@ -79,8 +80,72 @@ interface CompletedResult {
   objectUrl: string;
   blob: Blob;
   plan: CompiledPlan | null;
+  originalPrompt: string | null;
   elapsed_s: number;
   warning: string | null;
+}
+
+const JOB_PROMPT_STORAGE_KEY = "uncens_job_prompts_v1";
+
+// храним исходный промпт только в sessionStorage вкладки клиента: переживает рефреш на телефоне и не нарушает zero-retention сервера
+function saveOriginalPromptForJob(jobId: string, prompt: string): void {
+  const clean = prompt.trim();
+  if (!clean) return;
+  try {
+    const raw = sessionStorage.getItem(JOB_PROMPT_STORAGE_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[jobId] = clean;
+    const keys = Object.keys(map);
+    if (keys.length > 5) {
+      for (const oldKey of keys.slice(0, keys.length - 5)) {
+        delete map[oldKey];
+      }
+    }
+    sessionStorage.setItem(JOB_PROMPT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+  }
+}
+
+function readOriginalPromptForJob(jobId: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(JOB_PROMPT_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return typeof map[jobId] === "string" ? map[jobId] : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedOriginalPrompts(): void {
+  try {
+    sessionStorage.removeItem(JOB_PROMPT_STORAGE_KEY);
+  } catch {
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor }: Props) {
@@ -93,6 +158,8 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [draftPrompt, setDraftPrompt] = useState("");
   const [promptOpen, setPromptOpen] = useState(false);
+  const [originalExpanded, setOriginalExpanded] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<"original" | "compiled" | null>(null);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
@@ -106,13 +173,24 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
   const streamAbortRef = useRef<AbortController | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const downloadingJobRef = useRef<string | null>(null);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resultUrlRef = useRef<string | null>(null);
   const [downloadFailedJob, setDownloadFailedJob] = useState<JobStatusEvent | null>(null);
 
   const clearPreviousResult = useCallback(() => {
     setResult((prev) => {
       if (prev) URL.revokeObjectURL(prev.objectUrl);
+      resultUrlRef.current = null;
       return null;
     });
+  }, []);
+
+  const handleCopyPrompt = useCallback(async (text: string, target: "original" | "compiled") => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedTarget(target);
+    if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    copyResetTimerRef.current = setTimeout(() => setCopiedTarget(null), 1800);
   }, []);
 
   useEffect(() => {
@@ -134,12 +212,17 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
       // закрываем SSE до перерисовки, чтобы терминальный delivered_wiped не мешал результату
       streamAbortRef.current?.abort();
       const objectUrl = URL.createObjectURL(blob);
+      const originalPrompt = readOriginalPromptForJob(ev.job_id);
+      setOriginalExpanded(false);
+      setCopiedTarget(null);
       setResult((prev) => {
         if (prev) URL.revokeObjectURL(prev.objectUrl);
+        resultUrlRef.current = objectUrl;
         return {
           objectUrl,
           blob,
           plan: ev.plan,
+          originalPrompt,
           elapsed_s: ev.elapsed_s,
           warning: ev.warning,
         };
@@ -250,6 +333,11 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
       document.removeEventListener("visibilitychange", onVis);
       streamAbortRef.current?.abort();
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+      if (resultUrlRef.current) {
+        URL.revokeObjectURL(resultUrlRef.current);
+        resultUrlRef.current = null;
+      }
     };
   }, [syncActiveJob]);
 
@@ -280,6 +368,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
 
     try {
       const created = await createJob(form);
+      saveOriginalPromptForJob(created.job_id, payload.prompt);
       setQuota(created.quota);
       setPromptOpen(false);
       attachStream(created.job_id);
@@ -386,6 +475,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
               type="button"
               onClick={async () => {
                 clearPreviousResult();
+                clearSavedOriginalPrompts();
                 await logout();
                 onUserChange(null);
               }}
@@ -600,6 +690,40 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                 </div>
               )}
 
+              {result.originalPrompt && (
+                <div className="bg-[#0b0b0e] border border-[#202027] rounded-xl px-3.5 py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] text-[#a1a1ad]">Ваш промпт</span>
+                    <button
+                      type="button"
+                      aria-label="Копировать исходный промпт"
+                      onClick={() => void handleCopyPrompt(result.originalPrompt!, "original")}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[#15151b] border border-[#292933] text-[12px] text-[#e4e4ea] inline-flex items-center gap-1.5 hover:border-[#454554] active:scale-[0.97]"
+                    >
+                      {copiedTarget === "original" ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#86efac]" />
+                          <span className="text-[#86efac]">Скопировано</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Копировать</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p
+                    onClick={() => setOriginalExpanded((v) => !v)}
+                    className={`text-[13px] text-[#ececf1] leading-relaxed whitespace-pre-wrap break-words cursor-pointer ${
+                      originalExpanded ? "" : "line-clamp-3"
+                    }`}
+                  >
+                    {result.originalPrompt}
+                  </p>
+                </div>
+              )}
+
               {result.plan && (
                 <div className="bg-[#0b0b0e] border border-[#202027] rounded-xl overflow-hidden">
                   <button
@@ -611,10 +735,27 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                     {promptOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
                   {promptOpen && (
-                    <div className="px-3.5 pb-3 pt-1 border-t border-[#1b1b21] space-y-2 text-[12px]">
-                      <p className="font-mono-tech text-[#d4d4dc] leading-relaxed select-all break-words">
-                        {result.plan.prompt_en}
-                      </p>
+                    <div className="px-3.5 pb-3 pt-2 border-t border-[#1b1b21] space-y-2 text-[12px]">
+                      {result.plan.summary_ru && (
+                        <div className="text-[#a1a1ad] leading-snug">{result.plan.summary_ru}</div>
+                      )}
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-mono-tech text-[#d4d4dc] leading-relaxed select-all break-words flex-1">
+                          {result.plan.prompt_en}
+                        </p>
+                        <button
+                          type="button"
+                          aria-label="Копировать промпт Qwen4"
+                          onClick={() => void handleCopyPrompt(result.plan!.prompt_en, "compiled")}
+                          className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-[#15151b] border border-[#292933] text-[12px] text-[#d4d4dc] inline-flex items-center gap-1 hover:text-white active:scale-[0.97]"
+                        >
+                          {copiedTarget === "compiled" ? (
+                            <Check className="w-3.5 h-3.5 text-[#86efac]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                       <div className="text-[#7c7c88] font-mono-tech break-words">
                         steps={result.plan.steps} · cfg={result.plan.cfg_scale} · seed={result.plan.seed}
                         {result.plan.loras.length > 0
