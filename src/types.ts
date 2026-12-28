@@ -40,8 +40,24 @@ export interface ResolutionOption {
   label: string;
 }
 
+export interface AspectRatioOption {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+}
+
+export interface QualityOption {
+  id: "1k" | "2k" | "4k";
+  label: string;
+  desc: string;
+}
+
 export interface ModelsCatalog {
   resolutions: ResolutionOption[];
+  aspect_ratios?: AspectRatioOption[];
+  qualities?: QualityOption[];
+  upscaler_available?: boolean;
   models: ModelInfo[];
 }
 
@@ -65,6 +81,9 @@ export interface CompiledPlan {
   sampling_method: string;
   scheduler: string;
   fast_cache: boolean;
+  quality?: "1k" | "2k" | "4k";
+  output_format?: "jpg" | "png";
+  batch_count?: number;
   summary_ru: string;
 }
 
@@ -97,6 +116,10 @@ export interface JobStatusEvent {
   warning: string | null;
   error: string | null;
   size_bytes: number;
+  out_sizes?: number[];
+  out_mime?: string;
+  output_format?: "jpg" | "png";
+  batch_count?: number;
   plan: CompiledPlan | null;
 }
 

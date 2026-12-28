@@ -7,7 +7,7 @@ import type {
   ModelsCatalog,
   UserProfile,
 } from "../types";
-import { isValidPngBlob } from "../utils/image";
+import { isValidImageBlob } from "../utils/image";
 
 interface RuntimeConfig {
   apiBase?: string;
@@ -280,6 +280,25 @@ export async function createJob(form: FormData): Promise<{
   return parseJsonOrThrow(resp);
 }
 
+export async function createUpscaleJob(
+  file: File | Blob,
+  targetQuality: "2k" | "4k",
+  outputFormat: "jpg" | "png",
+): Promise<{
+  job_id: string;
+  state: string;
+  queue_position: number;
+  quota: UserProfile["quota"];
+}> {
+  const form = new FormData();
+  const fname = file instanceof File && file.name ? file.name : "upscale.png";
+  form.append("image", file, fname);
+  form.append("target_quality", targetQuality);
+  form.append("output_format", outputFormat);
+  const resp = await apiFetch("/api/jobs/upscale", { method: "POST", body: form });
+  return parseJsonOrThrow(resp);
+}
+
 export async function confirmJobDraft(jobId: string, body: Record<string, unknown>): Promise<JobStatusEvent> {
   const resp = await apiFetch(`/api/jobs/${jobId}/confirm`, {
     method: "POST",
@@ -333,19 +352,36 @@ export async function streamJobEvents(
   }
 }
 
-export async function downloadJobResultWithProgress(
+export interface DownloadProgressInfo {
+  pct: number;
+  receivedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  currentIndex: number;
+  totalCount: number;
+}
+
+async function fetchSingleResultWithStallTimeout(
   jobId: string,
+  index: number,
   expectedSizeBytes: number,
-  onProgress: (pct: number) => void,
+  onChunk: (received: number, total: number, speedBps: number) => void,
 ): Promise<Blob> {
-  let validatedBlob: Blob | null = null;
   let lastError: unknown = null;
+  const query = index > 0 ? `?index=${index}` : "";
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    // таймер сбрасываем на каждом пришедшем чанке, чтобы медленная но живая сеть не рвалась по общему лимиту
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const armStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => controller.abort(), 20_000);
+    };
+    armStallTimer();
+    const startedAt = Date.now();
     try {
-      const resp = await apiFetch(`/api/jobs/${jobId}/result`, {
+      const resp = await apiFetch(`/api/jobs/${jobId}/result${query}`, {
         method: "GET",
         signal: controller.signal,
       });
@@ -353,49 +389,50 @@ export async function downloadJobResultWithProgress(
         throw new ApiError(resp.status, "Не удалось скачать результат");
       }
       const total = Number(resp.headers.get("content-length")) || expectedSizeBytes || 0;
+      const mime = (resp.headers.get("content-type") || "image/png").split(";")[0].trim();
       let blob: Blob;
       if (resp.body && typeof resp.body.getReader === "function") {
         const reader = resp.body.getReader();
         const chunks: BlobPart[] = [];
         let received = 0;
         while (true) {
+          armStallTimer();
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
             chunks.push(new Uint8Array(value));
             received += value.byteLength;
-            if (total > 0) {
-              onProgress(Math.min(99, Math.round((received / total) * 100)));
-            }
+            const elapsedS = Math.max(0.05, (Date.now() - startedAt) / 1000);
+            onChunk(received, total, received / elapsedS);
           }
         }
-        blob = new Blob(chunks, { type: "image/png" });
+        blob = new Blob(chunks, { type: mime });
       } else {
         blob = await resp.blob();
+        const elapsedS = Math.max(0.05, (Date.now() - startedAt) / 1000);
+        onChunk(blob.size, total || blob.size, blob.size / elapsedS);
       }
 
       if (expectedSizeBytes > 0 && blob.size !== expectedSizeBytes) {
         throw new Error("Файл скачался не полностью, повторяем загрузку");
       }
-      if (!(await isValidPngBlob(blob))) {
-        throw new Error("Повреждённый PNG-файл");
+      if (!(await isValidImageBlob(blob))) {
+        throw new Error("Повреждённый файл изображения");
       }
-      onProgress(100);
-      validatedBlob = blob;
-      break;
+      return blob;
     } catch (err) {
       lastError = err;
       await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
     } finally {
-      clearTimeout(timer);
+      if (stallTimer) clearTimeout(stallTimer);
     }
   }
 
-  if (!validatedBlob) {
-    throw lastError ?? new Error("Ошибка скачивания результата");
-  }
+  throw lastError ?? new Error("Ошибка скачивания результата");
+}
 
-  // ACK вынесен за пределы цикла скачивания: даже если ответ на ACK оборвётся, валидный PNG уже у клиента
+async function sendAckBestEffort(jobId: string): Promise<void> {
+  // ACK вынесен за пределы цикла скачивания: даже если ответ на ACK оборвётся, валидные файлы уже у клиента
   for (let i = 0; i < 2; i++) {
     try {
       await apiFetch(`/api/jobs/${jobId}/ack`, { method: "POST" });
@@ -404,8 +441,94 @@ export async function downloadJobResultWithProgress(
       if (i === 0) await new Promise((r) => setTimeout(r, 300));
     }
   }
+}
 
-  return validatedBlob;
+export async function downloadJobResultWithProgress(
+  jobId: string,
+  expectedSizeBytes: number,
+  onProgress: (pct: number) => void,
+  onStats?: (info: DownloadProgressInfo) => void,
+): Promise<Blob> {
+  const blob = await fetchSingleResultWithStallTimeout(
+    jobId,
+    0,
+    expectedSizeBytes,
+    (received, total, speedBps) => {
+      const pct = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
+      if (total > 0) {
+        onProgress(pct);
+      }
+      if (onStats) {
+        onStats({
+          pct,
+          receivedBytes: received,
+          totalBytes: total,
+          speedBps,
+          currentIndex: 0,
+          totalCount: 1,
+        });
+      }
+    },
+  );
+  onProgress(100);
+  if (onStats) {
+    onStats({
+      pct: 100,
+      receivedBytes: blob.size,
+      totalBytes: expectedSizeBytes || blob.size,
+      speedBps: 0,
+      currentIndex: 0,
+      totalCount: 1,
+    });
+  }
+  await sendAckBestEffort(jobId);
+  return blob;
+}
+
+export async function downloadJobResultsBatch(
+  jobId: string,
+  expectedSizes: number[],
+  onProgress: (info: DownloadProgressInfo) => void,
+): Promise<Blob[]> {
+  const sizes = expectedSizes.length > 0 ? expectedSizes : [0];
+  const totalBytesAll = sizes.reduce((acc, s) => acc + Math.max(0, s), 0);
+  const blobs: Blob[] = [];
+  let completedBytes = 0;
+
+  for (let idx = 0; idx < sizes.length; idx++) {
+    const expected = sizes[idx] || 0;
+    const blob = await fetchSingleResultWithStallTimeout(
+      jobId,
+      idx,
+      expected,
+      (received, total, speedBps) => {
+        const denom = totalBytesAll > 0 ? totalBytesAll : Math.max(1, total * sizes.length);
+        const curTotal = completedBytes + received;
+        const pct = Math.min(99, Math.round((curTotal / denom) * 100));
+        onProgress({
+          pct,
+          receivedBytes: curTotal,
+          totalBytes: denom,
+          speedBps,
+          currentIndex: idx,
+          totalCount: sizes.length,
+        });
+      },
+    );
+    completedBytes += blob.size;
+    blobs.push(blob);
+  }
+
+  onProgress({
+    pct: 100,
+    receivedBytes: completedBytes,
+    totalBytes: totalBytesAll || completedBytes,
+    speedBps: 0,
+    currentIndex: sizes.length - 1,
+    totalCount: sizes.length,
+  });
+  await sendAckBestEffort(jobId);
+  return blobs;
 }
 
 export async function getAdminGpu(): Promise<GpuStatus> {

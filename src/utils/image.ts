@@ -57,3 +57,13 @@ export async function isValidPngBlob(blob: Blob): Promise<boolean> {
   const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   return sig.every((b, idx) => header[idx] === b);
 }
+
+export async function isValidJpegBlob(blob: Blob): Promise<boolean> {
+  if (blob.size < 3) return false;
+  const header = await readBlobPrefix(blob, 3);
+  return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+}
+
+export async function isValidImageBlob(blob: Blob): Promise<boolean> {
+  return (await isValidPngBlob(blob)) || (await isValidJpegBlob(blob));
+}

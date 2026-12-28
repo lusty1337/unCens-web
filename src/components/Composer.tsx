@@ -21,6 +21,9 @@ interface Props {
     prompt: string;
     model: string;
     reviewPrompt: boolean;
+    quality: "1k" | "2k" | "4k";
+    outputFormat: "jpg" | "png";
+    batchCount: number;
     overrides: Record<string, unknown> | null;
   }) => Promise<boolean>;
 }
@@ -47,6 +50,9 @@ export function Composer({
   const [proOpen, setProOpen] = useState(false);
   const [reviewPrompt, setReviewPrompt] = useState(false);
   const [selectedRes, setSelectedRes] = useState("auto");
+  const [quality, setQuality] = useState<"1k" | "2k" | "4k">("1k");
+  const [outputFormat, setOutputFormat] = useState<"jpg" | "png">("jpg");
+  const [batchCount, setBatchCount] = useState(1);
   const [selectedLoras, setSelectedLoras] = useState<LoraSelection[]>([]);
   const [strength, setStrength] = useState(0.75);
   const [seed, setSeed] = useState("");
@@ -205,7 +211,11 @@ export function Composer({
     setLocalError(null);
 
     let overrides: Record<string, unknown> | null = null;
-    if (proOpen || (userRole === "admin" && selectedLoras.length > 0)) {
+    if (
+      proOpen ||
+      selectedRes !== "auto" ||
+      (userRole === "admin" && selectedLoras.length > 0)
+    ) {
       overrides = {};
       if (selectedRes !== "auto") {
         const [w, h] = selectedRes.split("x").map(Number);
@@ -238,12 +248,21 @@ export function Composer({
       prompt: prompt.trim(),
       model,
       reviewPrompt: proOpen && reviewPrompt,
+      quality,
+      outputFormat,
+      batchCount,
       overrides,
     });
     if (ok) {
       setPrompt("");
     }
   }
+
+  const proBadgeParts: string[] = [];
+  if (quality !== "1k") proBadgeParts.push(quality.toUpperCase());
+  if (batchCount > 1) proBadgeParts.push(`×${batchCount}`);
+  if (outputFormat === "png") proBadgeParts.push("PNG");
+  if (userRole === "admin" && selectedLoras.length > 0) proBadgeParts.push(`${selectedLoras.length}L`);
 
   return (
     <div className="shrink-0 border-t border-[#1d1d22] bg-[#060608]/95 backdrop-blur-md px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -279,23 +298,94 @@ export function Composer({
             type="button"
             onClick={() => setProOpen((v) => !v)}
             className={`ml-auto shrink-0 min-h-[36px] sm:min-h-[32px] px-3 rounded-full text-[13px] sm:text-[12px] font-medium border inline-flex items-center gap-1.5 transition active:scale-[0.97] ${
-              proOpen || (userRole === "admin" && selectedLoras.length > 0)
+              proOpen || proBadgeParts.length > 0
                 ? "bg-[#1f1f26] text-white border-[#4c4c59]"
                 : "bg-[#0e0e11] text-[#8d8d98] border-[#222228] hover:text-white"
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             Профи
-            {userRole === "admin" && selectedLoras.length > 0 && (
+            {proBadgeParts.length > 0 && (
               <span className="font-mono-tech text-[10px] px-1.5 py-0.2 rounded-full bg-white text-black">
-                {selectedLoras.length}
+                {proBadgeParts.join("·")}
               </span>
             )}
           </button>
         </div>
 
         {proOpen && (
-          <div className="bg-[#0c0c0f] border border-[#222228] rounded-xl p-3 space-y-3 text-[13px] sm:text-[12px] max-h-[46dvh] overflow-y-auto">
+          <div className="bg-[#0c0c0f] border border-[#222228] rounded-xl p-3 space-y-3 text-[13px] sm:text-[12px] max-h-[50dvh] overflow-y-auto">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Качество</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(["1k", "2k", "4k"] as const).map((q) => {
+                    const disabledQ = q !== "1k" && catalog?.upscaler_available === false;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        disabled={disabledQ}
+                        onClick={() => setQuality(q)}
+                        className={`h-10 sm:h-9 rounded-lg border font-mono-tech text-[12px] font-medium transition ${
+                          quality === q
+                            ? "bg-white text-black border-white"
+                            : "bg-black text-[#b4b4be] border-[#282830] hover:border-[#444452] disabled:opacity-35"
+                        }`}
+                      >
+                        {q.toUpperCase()}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Варианты (серия)</div>
+                <div className="grid grid-cols-4 gap-1">
+                  {[1, 2, 3, 4].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setBatchCount(cnt)}
+                      className={`h-10 sm:h-9 rounded-lg border font-mono-tech text-[12px] font-medium transition ${
+                        batchCount === cnt
+                          ? "bg-white text-black border-white"
+                          : "bg-black text-[#b4b4be] border-[#282830] hover:border-[#444452]"
+                      }`}
+                    >
+                      {cnt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Формат файла</div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      { id: "jpg", label: "JPG (быстро)" },
+                      { id: "png", label: "PNG" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setOutputFormat(f.id)}
+                      className={`h-10 sm:h-9 rounded-lg border text-[12px] font-medium transition ${
+                        outputFormat === f.id
+                          ? "bg-white text-black border-white"
+                          : "bg-black text-[#b4b4be] border-[#282830] hover:border-[#444452]"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <label className="inline-flex items-center gap-2.5 text-[#d4d4dc] cursor-pointer select-none min-h-[32px]">
                 <input
@@ -320,16 +410,25 @@ export function Composer({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <div className="text-[12px] text-[#7c7c88] mb-1">Размер</div>
+                <div className="text-[12px] text-[#7c7c88] mb-1">Соотношение сторон</div>
                 <select
                   value={selectedRes}
                   onChange={(e) => setSelectedRes(e.target.value)}
                   className="w-full h-11 sm:h-9 px-3 rounded-lg bg-black border border-[#282830] text-white text-[16px] sm:text-[12px]"
                 >
                   <option value="auto">Авто (Qwen4)</option>
-                  {(catalog?.resolutions || []).map((r) => (
-                    <option key={r.label} value={r.label}>
-                      {r.label}
+                  {(catalog?.aspect_ratios && catalog.aspect_ratios.length > 0
+                    ? catalog.aspect_ratios.map((ar) => ({
+                        val: `${ar.width}x${ar.height}`,
+                        label: `${ar.label} (${ar.width}×${ar.height})`,
+                      }))
+                    : (catalog?.resolutions || []).map((r) => ({
+                        val: r.label,
+                        label: r.label,
+                      }))
+                  ).map((opt) => (
+                    <option key={opt.val} value={opt.val}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
