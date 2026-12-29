@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Copy, Cpu, KeyRound, Plus, RefreshCw, StopCircle, Users, X } from "lucide-react";
+import { AlertTriangle, Copy, Cpu, KeyRound, Plus, RefreshCw, RotateCcw, StopCircle, Users, X } from "lucide-react";
 import {
   adminCancelJob,
   createAdminInvite,
@@ -7,10 +7,20 @@ import {
   getAdminInvites,
   getAdminQueue,
   getAdminUsers,
+  resetAdminUserQuota,
   revokeAdminInvite,
   updateAdminUser,
 } from "../api/client";
 import type { AdminQueueJob, AdminUserItem, GpuStatus, InviteItem } from "../types";
+
+function formatWindowReset(sec: number): string {
+  const mins = Math.max(1, Math.ceil(sec / 60));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}ч ${m}м`;
+  if (h > 0) return `${h}ч`;
+  return `${m}м`;
+}
 
 interface Props {
   onClose: () => void;
@@ -75,7 +85,7 @@ export function AdminPanel({ onClose }: Props) {
     const map: Record<number, { daily: string; total: string; conc: string; active: boolean }> = {};
     for (const u of res.users) {
       map[u.id] = {
-        daily: String(u.daily_limit),
+        daily: String(u.window_limit ?? u.daily_limit),
         total: String(u.total_limit),
         conc: String(u.max_concurrent),
         active: Boolean(u.is_active),
@@ -120,6 +130,7 @@ export function AdminPanel({ onClose }: Props) {
       const inv = await createAdminInvite({
         max_uses: newMaxUses,
         default_daily_limit: newDaily,
+        default_window_limit: newDaily,
         default_total_limit: -1,
       });
       setNotice(`Создан инвайт-код: ${inv.code}`);
@@ -147,6 +158,7 @@ export function AdminPanel({ onClose }: Props) {
     try {
       await updateAdminUser(userId, {
         daily_limit: daily,
+        window_limit: daily,
         total_limit: total,
         max_concurrent: conc,
         is_active: row.active,
@@ -155,6 +167,17 @@ export function AdminPanel({ onClose }: Props) {
       await loadUsers();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось сохранить настройки аккаунта");
+    }
+  }
+
+  async function handleResetUserQuota(u: AdminUserItem) {
+    setErrorMsg(null);
+    try {
+      await resetAdminUserQuota(u.id);
+      setNotice(`5-часовой лимит для ${u.username} сброшен`);
+      await loadUsers();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось сбросить лимит пользователя");
     }
   }
 
@@ -321,7 +344,7 @@ export function AdminPanel({ onClose }: Props) {
                     />
                   </div>
                   <div>
-                    <label className="block text-[#8a8a96] mb-1">Лимит / день (-1 = безлим)</label>
+                    <label className="block text-[#8a8a96] mb-1">Лимит / 5 ч (-1 = безлим)</label>
                     <input
                       type="number"
                       min={-1}
@@ -354,8 +377,10 @@ export function AdminPanel({ onClose }: Props) {
                           {inv.code}
                         </div>
                         <div className="text-[11px] text-[#7c7c88]">
-                          исп. {inv.uses_count}/{inv.max_uses} · лимит/день:{" "}
-                          {inv.default_daily_limit < 0 ? "∞" : inv.default_daily_limit}
+                          исп. {inv.uses_count}/{inv.max_uses} · лимит/5ч:{" "}
+                          {(inv.default_window_limit ?? inv.default_daily_limit) < 0
+                            ? "∞"
+                            : (inv.default_window_limit ?? inv.default_daily_limit)}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -403,32 +428,36 @@ export function AdminPanel({ onClose }: Props) {
           {tab === "users" && (
             <div className="space-y-2.5">
               {users.map((u) => {
+                const winLimit = u.window_limit ?? u.daily_limit;
+                const winUsed = u.window_used ?? u.daily_used;
+                const resetIn = u.window_reset_in_s ?? 0;
                 const ed = edits[u.id] || {
-                  daily: String(u.daily_limit),
+                  daily: String(winLimit),
                   total: String(u.total_limit),
                   conc: String(u.max_concurrent),
                   active: Boolean(u.is_active),
                 };
                 return (
                   <div key={u.id} className="bg-black border border-[#22222a] rounded-xl p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <span className="text-[14px] font-semibold text-white">{u.username}</span>
                         <span className="text-[11px] font-mono-tech text-[#8a8a96]">{u.role}</span>
                       </div>
                       <span className="text-[11px] font-mono-tech text-[#9b9ba6]">
-                        сегодня: {u.daily_used} · всего: {u.total_used}
+                        за 5ч: {winUsed}
+                        {resetIn > 0 ? ` (сброс ~${formatWindowReset(resetIn)})` : ""} · всего: {u.total_used}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 text-[11px]">
                       <div>
                         <label className="block text-[#7c7c88] mb-1" htmlFor={`daily-${u.id}`}>
-                          В день (-1=∞)
+                          За 5 ч (-1=∞)
                         </label>
                         <input
                           id={`daily-${u.id}`}
-                          aria-label={`Лимит в день для ${u.username}`}
+                          aria-label={`Лимит за 5 часов для ${u.username}`}
                           type="number"
                           min={-1}
                           value={ed.daily}
@@ -471,7 +500,7 @@ export function AdminPanel({ onClose }: Props) {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                       <label className="inline-flex items-center gap-2 text-[12px] text-[#c7c7d1] cursor-pointer">
                         <input
                           type="checkbox"
@@ -484,13 +513,24 @@ export function AdminPanel({ onClose }: Props) {
                         />
                         Аккаунт активен
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveUser(u.id)}
-                        className="h-8 px-3.5 rounded-lg bg-white text-black font-semibold text-[12px]"
-                      >
-                        Сохранить
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleResetUserQuota(u)}
+                          aria-label={`Сбросить лимит для ${u.username}`}
+                          className="h-8 px-2.5 rounded-lg bg-[#15151c] border border-[#2d2d39] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1.5 hover:text-white hover:border-[#4c4c5d]"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Сбросить лимит
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveUser(u.id)}
+                          className="h-8 px-3.5 rounded-lg bg-white text-black font-semibold text-[12px]"
+                        >
+                          Сохранить
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

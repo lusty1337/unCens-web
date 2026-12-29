@@ -39,3 +39,31 @@
 .progress-shimmer {
   animation: uncens-shimmer 1.8s ease-in-out infinite;
 }
+
+@keyframes uncens-dot-1 {
+  0%, 15% { opacity: 0.15; }
+  25%, 90% { opacity: 1; }
+  100% { opacity: 0.15; }
+}
+
+@keyframes uncens-dot-2 {
+  0%, 35% { opacity: 0.15; }
+  45%, 90% { opacity: 1; }
+  100% { opacity: 0.15; }
+}
+
+@keyframes uncens-dot-3 {
+  0%, 55% { opacity: 0.15; }
+  65%, 90% { opacity: 1; }
+  100% { opacity: 0.15; }
+}
+
+.live-ellipsis .dot-1 {
+  animation: uncens-dot-1 1.4s infinite;
+}
+.live-ellipsis .dot-2 {
+  animation: uncens-dot-2 1.4s infinite;
+}
+.live-ellipsis .dot-3 {
+  animation: uncens-dot-3 1.4s infinite;
+}

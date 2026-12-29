@@ -174,4 +174,67 @@ describe("Admin LoRA weights & Dynamic generation progress", () => {
     expect(screen.getByText("Анализ")).toBeInTheDocument();
     expect(screen.getByText("Генерация")).toBeInTheDocument();
   });
+
+  it("hides internal generation stages from regular users and shows clean progress badge with percentage", async () => {
+    let emitEvent: ((ev: unknown) => void) | null = null;
+    studioApi.streamJobEvents.mockImplementation(async (_id: string, onEvent: (ev: unknown) => void) => {
+      emitEvent = onEvent;
+    });
+
+    render(
+      <Studio
+        user={{
+          id: 2,
+          username: "guest",
+          role: "user",
+          quota: {
+            window_used: 2,
+            window_limit: 10,
+            window_hours: 5,
+            daily_used: 2,
+            daily_limit: 10,
+            total_used: 2,
+            total_limit: -1,
+            max_concurrent: 1,
+          },
+        }}
+        onUserChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("8 / 10 · 5ч")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Опиши картинку/i), { target: { value: "sunset" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сгенерировать" }));
+
+    await waitFor(() => expect(emitEvent).not.toBeNull());
+    await act(async () => {
+      emitEvent!({
+        job_id: "j9",
+        state: "generating",
+        stage: "diffusion",
+        progress_pct: 50,
+        step_current: 4,
+        step_total: 8,
+        stage_detail: "Шаг 4 из 8",
+        speed_text: "4.7 с/шаг",
+        eta_s: 19,
+        queue_position: 0,
+        model_id: "krea2",
+        mode: "t2i",
+        elapsed_s: 28,
+        warning: null,
+        error: null,
+        size_bytes: 0,
+        plan: null,
+      });
+    });
+
+    expect(screen.getByText("Генерируем изображение")).toBeInTheDocument();
+    expect(screen.getByText("53%")).toBeInTheDocument();
+    expect(screen.queryByText("Шаг 4 из 8")).not.toBeInTheDocument();
+    expect(screen.queryByText(/4\.7 с\/шаг/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Анализ")).not.toBeInTheDocument();
+    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+  });
 });

@@ -1,4 +1,8 @@
 export interface QuotaStatus {
+  window_used?: number;
+  window_limit?: number;
+  window_hours?: number;
+  window_reset_in_s?: number;
   daily_used: number;
   daily_limit: number;
   total_used: number;
@@ -147,6 +151,7 @@ export interface InviteItem {
   code: string;
   max_uses: number;
   uses_count: number;
+  default_window_limit?: number;
   default_daily_limit: number;
   default_total_limit: number;
   is_revoked: number;
@@ -158,6 +163,10 @@ export interface AdminUserItem {
   username: string;
   role: string;
   is_active: number;
+  window_limit?: number;
+  window_used?: number;
+  window_hours?: number;
+  window_reset_in_s?: number;
   daily_limit: number;
   total_limit: number;
   max_concurrent: number;

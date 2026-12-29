@@ -11,6 +11,7 @@ const mockApi = vi.hoisted(() => ({
   revokeAdminInvite: vi.fn(),
   getAdminUsers: vi.fn(),
   updateAdminUser: vi.fn(),
+  resetAdminUserQuota: vi.fn(),
 }));
 
 vi.mock("../../api/client", () => mockApi);
@@ -49,6 +50,10 @@ describe("AdminPanel", () => {
           username: "friend1",
           role: "user",
           is_active: 1,
+          window_limit: 15,
+          window_used: 3,
+          window_hours: 5,
+          window_reset_in_s: 7200,
           daily_limit: 15,
           total_limit: -1,
           max_concurrent: 1,
@@ -58,7 +63,12 @@ describe("AdminPanel", () => {
         },
       ],
     });
-    mockApi.updateAdminUser.mockResolvedValue({ id: 2, daily_limit: 25 });
+    mockApi.updateAdminUser.mockResolvedValue({ id: 2, window_limit: 25, daily_limit: 25 });
+    mockApi.resetAdminUserQuota.mockResolvedValue({
+      status: "reset",
+      user_id: 2,
+      quota: { window_used: 0, window_limit: 15, window_hours: 5, daily_used: 0, daily_limit: 15, total_used: 9, total_limit: -1, max_concurrent: 1 },
+    });
   });
 
   it("renders queue without prompt/image fields and triggers cancel endpoint", async () => {
@@ -76,22 +86,30 @@ describe("AdminPanel", () => {
     });
   });
 
-  it("updates user daily_limit via PATCH /api/admin/users/:id", async () => {
+  it("updates user 5h limit and resets user quota via admin endpoints", async () => {
     render(<AdminPanel onClose={vi.fn()} />);
 
     const usersTab = await screen.findByRole("button", { name: /Пользователи/i });
     fireEvent.click(usersTab);
 
-    const dailyInput = await screen.findByLabelText("Лимит в день для friend1");
-    fireEvent.change(dailyInput, { target: { value: "25" } });
+    const limitInput = await screen.findByLabelText("Лимит за 5 часов для friend1");
+    fireEvent.change(limitInput, { target: { value: "25" } });
     const saveBtn = screen.getByRole("button", { name: /Сохранить/i });
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
       expect(mockApi.updateAdminUser).toHaveBeenCalledWith(
         2,
-        expect.objectContaining({ daily_limit: 25 }),
+        expect.objectContaining({ window_limit: 25, daily_limit: 25 }),
       );
     });
+
+    const resetBtn = screen.getByRole("button", { name: /Сбросить лимит для friend1/i });
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      expect(mockApi.resetAdminUserQuota).toHaveBeenCalledWith(2);
+    });
+    expect(await screen.findByText(/5-часовой лимит для friend1 сброшен/i)).toBeInTheDocument();
   });
 });

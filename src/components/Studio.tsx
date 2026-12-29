@@ -105,6 +105,20 @@ function formatBytesKb(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
 }
 
+function computeUserSmoothPct(job: JobStatusEvent | null, downloadPct: number | null): number {
+  if (!job) return 0;
+  if (downloadPct !== null) {
+    return Math.min(100, 95 + Math.round((downloadPct / 100) * 5));
+  }
+  if (job.state === "ready") return 95;
+  if (job.state === "queued") return 2;
+  if (job.state === "analyzing") return Math.max(4, Math.min(10, job.progress_pct || 5));
+  if (job.state === "queued_sd" || job.state === "swapping_gpu") return 12;
+  // раскладываем прогресс диффузии в 12..94%, чтобы полоска пользователя шла ровно вперёд
+  const raw = Math.max(0, Math.min(100, job.progress_pct || 0));
+  return Math.min(94, 12 + Math.round((raw / 100) * 82));
+}
+
 interface ResultVariant {
   objectUrl: string;
   blob: Blob;
@@ -219,6 +233,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
   const downloadingJobRef = useRef<string | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resultUrlsRef = useRef<string[]>([]);
+  const userPctHighWaterRef = useRef<{ jobId: string | null; pct: number }>({ jobId: null, pct: 0 });
   const [downloadFailedJob, setDownloadFailedJob] = useState<JobStatusEvent | null>(null);
 
   const revokeResultUrls = useCallback((urls: string[]) => {
@@ -641,14 +656,32 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
     setMaskEditorOpen(true);
   }
 
+  const windowLimit = quota.window_limit ?? quota.daily_limit;
+  const windowUsed = quota.window_used ?? quota.daily_used;
+  const windowHours = quota.window_hours ?? 5;
   const quotaLabel =
-    quota.daily_limit < 0
+    windowLimit < 0
       ? "Безлимит"
-      : `${Math.max(0, quota.daily_limit - quota.daily_used)} / ${quota.daily_limit}`;
+      : `${Math.max(0, windowLimit - windowUsed)} / ${windowLimit} · ${windowHours}ч`;
 
+  const isAdmin = user.role === "admin";
   const isBusy = activeJob !== null || downloadPct !== null;
   const activePhaseIdx = activeJob ? resolvePhaseIndex(activeJob, downloadPct) : 0;
   const displayPct = downloadPct ?? activeJob?.progress_pct ?? 0;
+
+  let userDisplayPct = 0;
+  if (activeJob) {
+    const rawUserPct = computeUserSmoothPct(activeJob, downloadPct);
+    if (userPctHighWaterRef.current.jobId !== activeJob.job_id) {
+      userPctHighWaterRef.current = { jobId: activeJob.job_id, pct: rawUserPct };
+    } else if (rawUserPct > userPctHighWaterRef.current.pct) {
+      userPctHighWaterRef.current.pct = rawUserPct;
+    }
+    userDisplayPct = userPctHighWaterRef.current.pct;
+  } else {
+    userPctHighWaterRef.current = { jobId: null, pct: 0 };
+  }
+
   const isDownloading = downloadPct !== null;
   const displayHeadline = isDownloading
     ? downloadStats && downloadStats.totalCount > 1
@@ -768,82 +801,128 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
           )}
 
           {activeJob && activeJob.state !== "awaiting_confirm" && (
-            <div className="bg-[#0b0b0e] border border-[#23232b] rounded-2xl p-4 sm:p-5 space-y-4">
-              <div className="grid grid-cols-4 gap-1.5">
-                {PROGRESS_PHASES.map((phase, idx) => {
-                  const done = idx < activePhaseIdx;
-                  const current = idx === activePhaseIdx;
-                  return (
-                    <div
-                      key={phase.id}
-                      className={`rounded-xl px-2 py-2 border text-center transition-colors ${
-                        current
-                          ? "bg-[#16161d] border-[#454556] text-white"
-                          : done
-                            ? "bg-[#0f1712] border-[#21412d] text-[#86efac]"
-                            : "bg-black border-[#1c1c22] text-[#5c5c68]"
-                      }`}
-                    >
-                      <div className="text-[11px] font-medium flex items-center justify-center gap-1">
-                        {done && <Check className="w-3 h-3 shrink-0" />}
-                        {current && <span className="w-1.5 h-1.5 rounded-full bg-[#f43f5e] animate-pulse shrink-0" />}
-                        <span className="truncate">{phase.label}</span>
+            isAdmin ? (
+              <div className="bg-[#0b0b0e] border border-[#23232b] rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {PROGRESS_PHASES.map((phase, idx) => {
+                    const done = idx < activePhaseIdx;
+                    const current = idx === activePhaseIdx;
+                    return (
+                      <div
+                        key={phase.id}
+                        className={`rounded-xl px-2 py-2 border text-center transition-colors ${
+                          current
+                            ? "bg-[#16161d] border-[#454556] text-white"
+                            : done
+                              ? "bg-[#0f1712] border-[#21412d] text-[#86efac]"
+                              : "bg-black border-[#1c1c22] text-[#5c5c68]"
+                        }`}
+                      >
+                        <div className="text-[11px] font-medium flex items-center justify-center gap-1">
+                          {done && <Check className="w-3 h-3 shrink-0" />}
+                          {current && <span className="w-1.5 h-1.5 rounded-full bg-[#f43f5e] animate-pulse shrink-0" />}
+                          <span className="truncate">{phase.label}</span>
+                        </div>
                       </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[15px] sm:text-[14px] font-medium text-white leading-snug">
+                      {displayHeadline}
                     </div>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[15px] sm:text-[14px] font-medium text-white leading-snug">
-                    {displayHeadline}
+                    {isDownloading ? (
+                      downloadStats && downloadStats.totalBytes > 0 && (
+                        <div className="mt-1 font-mono-tech text-[12px] text-[#9b9ba6] flex flex-wrap items-center gap-x-2">
+                          <span>
+                            {formatBytesKb(downloadStats.receivedBytes)} / {formatBytesKb(downloadStats.totalBytes)}
+                          </span>
+                          {downloadStats.speedBps > 0 && (
+                            <span>{formatBytesKb(downloadStats.speedBps)}/с</span>
+                          )}
+                        </div>
+                      )
+                    ) : (
+                      (activeJob.speed_text ||
+                        (activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0)) && (
+                        <div className="mt-1 font-mono-tech text-[12px] text-[#9b9ba6] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {activeJob.speed_text && <span>{activeJob.speed_text}</span>}
+                          {activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0 && (
+                            <span>осталось ~{formatSeconds(activeJob.eta_s)}</span>
+                          )}
+                        </div>
+                      )
+                    )}
                   </div>
-                  {isDownloading ? (
-                    downloadStats && downloadStats.totalBytes > 0 && (
-                      <div className="mt-1 font-mono-tech text-[12px] text-[#9b9ba6] flex flex-wrap items-center gap-x-2">
-                        <span>
-                          {formatBytesKb(downloadStats.receivedBytes)} / {formatBytesKb(downloadStats.totalBytes)}
-                        </span>
-                        {downloadStats.speedBps > 0 && (
-                          <span>{formatBytesKb(downloadStats.speedBps)}/с</span>
-                        )}
-                      </div>
-                    )
-                  ) : (
-                    (activeJob.speed_text ||
-                      (activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0)) && (
-                      <div className="mt-1 font-mono-tech text-[12px] text-[#9b9ba6] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        {activeJob.speed_text && <span>{activeJob.speed_text}</span>}
-                        {activeJob.eta_s !== null && activeJob.eta_s !== undefined && activeJob.eta_s > 0 && (
-                          <span>осталось ~{formatSeconds(activeJob.eta_s)}</span>
-                        )}
-                      </div>
-                    )
-                  )}
+                  <span className="font-mono-tech text-[15px] font-semibold text-white shrink-0">
+                    {displayPct}%
+                  </span>
                 </div>
-                <span className="font-mono-tech text-[15px] font-semibold text-white shrink-0">
-                  {displayPct}%
-                </span>
-              </div>
 
-              <div className="relative h-2 rounded-full bg-[#1a1a20] overflow-hidden">
-                <div
-                  className="h-full bg-white transition-all duration-300 relative overflow-hidden"
-                  style={{ width: `${Math.max(4, displayPct)}%` }}
-                >
-                  <div className="progress-shimmer absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-black/25 to-transparent" />
+                <div className="relative h-2 rounded-full bg-[#1a1a20] overflow-hidden">
+                  <div
+                    className="h-full bg-white transition-all duration-300 relative overflow-hidden"
+                    style={{ width: `${Math.max(4, displayPct)}%` }}
+                  >
+                    <div className="progress-shimmer absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-black/25 to-transparent" />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[12px] text-[#7c7c88] flex-wrap">
+                  <span className="font-mono-tech">
+                    {activeJob.model_id}
+                    {activeJob.plan ? ` · ${activeJob.plan.width}×${activeJob.plan.height}` : ""} ·{" "}
+                    {formatSeconds(liveElapsed)}
+                    {activeJob.queue_position > 0 ? ` · очередь #${activeJob.queue_position}` : ""}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {downloadFailedJob && (
+                      <button
+                        type="button"
+                        onClick={() => void handleReadyDownload(downloadFailedJob)}
+                        className="text-white hover:underline font-medium min-h-[32px]"
+                      >
+                        Повторить загрузку
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCancelJob}
+                      className="text-[#fb7185] hover:text-white font-medium min-h-[32px]"
+                    >
+                      Отменить
+                    </button>
+                  </div>
                 </div>
               </div>
+            ) : (
+              <div className="bg-[#0b0b0e] border border-[#23232b] rounded-2xl p-4 sm:p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[15px] sm:text-[14px] font-medium text-white leading-snug inline-flex items-baseline">
+                    <span>Генерируем изображение</span>
+                    <span className="live-ellipsis inline-flex ml-[1px]" aria-hidden="true">
+                      <span className="dot-1">.</span>
+                      <span className="dot-2">.</span>
+                      <span className="dot-3">.</span>
+                    </span>
+                  </div>
+                  <span className="font-mono-tech text-[15px] font-semibold text-white shrink-0">
+                    {userDisplayPct}%
+                  </span>
+                </div>
 
-              <div className="flex items-center justify-between gap-2 text-[12px] text-[#7c7c88] flex-wrap">
-                <span className="font-mono-tech">
-                  {activeJob.model_id}
-                  {activeJob.plan ? ` · ${activeJob.plan.width}×${activeJob.plan.height}` : ""} ·{" "}
-                  {formatSeconds(liveElapsed)}
-                  {activeJob.queue_position > 0 ? ` · очередь #${activeJob.queue_position}` : ""}
-                </span>
-                <div className="flex items-center gap-3">
+                <div className="relative h-2 rounded-full bg-[#1a1a20] overflow-hidden">
+                  <div
+                    className="h-full bg-white transition-all duration-300 relative overflow-hidden"
+                    style={{ width: `${Math.max(4, userDisplayPct)}%` }}
+                  >
+                    <div className="progress-shimmer absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-black/25 to-transparent" />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 text-[12px]">
                   {downloadFailedJob && (
                     <button
                       type="button"
@@ -862,7 +941,7 @@ export function Studio({ user, onUserChange, renderAdminPanel, renderMaskEditor 
                   </button>
                 </div>
               </div>
-            </div>
+            )
           )}
 
           {result && activeVariant && !activeJob && (

@@ -568,6 +568,7 @@ export async function getAdminInvites(): Promise<{ invites: InviteItem[] }> {
 export async function createAdminInvite(body: {
   max_uses: number;
   default_daily_limit: number;
+  default_window_limit?: number;
   default_total_limit: number;
 }): Promise<InviteItem> {
   return parseJsonOrThrow(
@@ -593,6 +594,7 @@ export async function updateAdminUser(
   userId: number,
   body: {
     daily_limit?: number;
+    window_limit?: number;
     total_limit?: number;
     max_concurrent?: number;
     is_active?: boolean;
@@ -604,5 +606,13 @@ export async function updateAdminUser(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  );
+}
+
+export async function resetAdminUserQuota(
+  userId: number,
+): Promise<{ status: string; user_id: number; quota: UserProfile["quota"] }> {
+  return parseJsonOrThrow(
+    await apiFetch(`/api/admin/users/${userId}/reset-quota`, { method: "POST" }),
   );
 }
