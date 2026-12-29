@@ -39,6 +39,15 @@ export function App() {
     void loadSession();
   }, [loadSession]);
 
+  useEffect(() => {
+    if (!offlineError || user) return;
+    // пока туннель переподключается, тихо пробуем поднять сессию сами без ручного нажатия
+    const timer = window.setInterval(() => {
+      void loadSession();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [offlineError, user, loadSession]);
+
   if (booting) {
     return (
       <div className="h-full bg-black text-[#7c7c88] flex items-center justify-center text-[13px]">
@@ -52,6 +61,7 @@ export function App() {
       <div className="h-full bg-black text-[#f2f2f3] flex flex-col items-center justify-center px-5 text-center gap-4">
         <div className="text-[18px] font-semibold">unCens</div>
         <p className="text-[13px] text-[#9b9ba6] max-w-xs">{offlineError}</p>
+        <p className="text-[11px] text-[#6d6d78]">Пробуем подключиться автоматически каждые 5 сек...</p>
         <div className="flex items-center gap-2">
           <button
             type="button"

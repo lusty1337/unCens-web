@@ -74,6 +74,7 @@ async function fetchUrlFromGist(cfg: RuntimeConfig): Promise<string | null> {
   // сначала идём в api.github.com - он отдаёт свежий url без cdn-кэша в отличие от raw
   try {
     const r = await fetch(`https://api.github.com/gists/${cfg.gistId}`, {
+      cache: "no-store",
       headers: { Accept: "application/vnd.github+json" },
     });
     if (r.ok) {
@@ -94,9 +95,11 @@ async function fetchUrlFromGist(cfg: RuntimeConfig): Promise<string | null> {
     try {
       const r = await fetch(
         `https://gist.githubusercontent.com/${cfg.gistUser}/${cfg.gistId}/raw/${file}?t=${Date.now()}`,
+        { cache: "no-store" },
       );
       if (r.ok) {
-        const parsed = await r.json();
+        const text = await r.text();
+        const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
         if (typeof parsed?.api === "string" && parsed.api.startsWith("http")) {
           return parsed.api.replace(/\/+$/, "");
         }
@@ -162,6 +165,7 @@ export async function apiFetch(
   const cfg = getRuntimeConfig();
   const hasGist = Boolean(cfg.gistId && !cfg.apiBase && !isLocalOverrideRequested());
   const attempts = allowGistRetry && hasGist ? 3 : 1;
+  const shouldTimeout = !init.signal && !(init.body instanceof FormData) && !path.endsWith("/events");
 
   let lastErr: unknown = null;
   for (let i = 0; i < attempts; i++) {
@@ -177,8 +181,20 @@ export async function apiFetch(
       }
     }
 
+    let timeoutCtrl: AbortController | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    if (shouldTimeout) {
+      // короткий таймаут нужен, чтобы мёртвый адрес из старого gist не вешал мобильный браузер на минуту
+      timeoutCtrl = new AbortController();
+      timeoutId = setTimeout(() => timeoutCtrl?.abort(), 12_000);
+    }
+
     try {
-      const resp = await fetch(`${base}${path}`, { ...init, headers });
+      const resp = await fetch(`${base}${path}`, {
+        ...init,
+        headers,
+        signal: timeoutCtrl ? timeoutCtrl.signal : init.signal,
+      });
       if (hasGist && i + 1 < attempts && isRetryableTunnelResponse(resp)) {
         cachedBaseUrl = null;
         await new Promise((r) => setTimeout(r, 400 * (i + 1)));
@@ -193,6 +209,8 @@ export async function apiFetch(
         continue;
       }
       throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
   throw lastErr ?? new Error("Сервер недоступен");
